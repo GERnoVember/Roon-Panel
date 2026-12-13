@@ -1,6 +1,6 @@
 //! Hintergrund-Thread: Verbindung zum Roon Core, Zonen-Abo und Cover-Abruf.
 use roon_api::{Core, FileStateStore, ImageOptions, RoonClientBuilder, RoonEvent, ZoneEvent};
-use roon_nowplaying::model::{Msg, PlayState, QueueEntry, Req, Track, ZoneInfo};
+use roon_nowplaying::model::{Ctl, Msg, OutputVol, PlayState, QueueEntry, Req, Track, VolKind, ZoneInfo};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -50,7 +50,39 @@ fn convert(z: &roon_api::Zone) -> ZoneInfo {
         .as_ref()
         .and_then(|np| np.seek_position)
         .or(z.seek_position);
-    ZoneInfo { id: z.zone_id.clone(), name: z.display_name.clone(), state, track, seek }
+    let outputs = z
+        .outputs
+        .iter()
+        .filter_map(|o| {
+            let v = o.volume.as_ref()?;
+            let kind = match v.volume_type.as_str() {
+                "db" => VolKind::Db,
+                "incremental" => VolKind::Incremental,
+                _ => VolKind::Number,
+            };
+            Some(OutputVol {
+                id: o.output_id.clone(),
+                kind,
+                min: v.min,
+                max: v.max,
+                value: v.value,
+                step: v.step,
+                muted: v.is_muted.unwrap_or(false),
+            })
+        })
+        .collect();
+    ZoneInfo {
+        id: z.zone_id.clone(),
+        name: z.display_name.clone(),
+        state,
+        track,
+        seek,
+        outputs,
+        can_prev: z.is_previous_allowed,
+        can_next: z.is_next_allowed,
+        can_play: z.is_play_allowed,
+        can_pause: z.is_pause_allowed,
+    }
 }
 
 fn convert_queue_item(q: &roon_api::QueueItem) -> QueueEntry {
@@ -95,6 +127,54 @@ async fn run(notify: Notify, mut req_rx: UnboundedReceiver<Req>, state_path: Pat
         tokio::spawn(async move {
             while let Some(req) = req_rx.recv().await {
                 let c = core.lock().ok().and_then(|g| g.clone());
+                // Steuerbefehle der Reihe nach ausführen (Reihenfolge beim Ziehen des Reglers)
+                let req = match req {
+                    Req::Control(zone, ctl) => {
+                        if let Some(c) = &c {
+                            let action = match ctl {
+                                Ctl::PlayPause => roon_api::ControlAction::PlayPause,
+                                Ctl::Prev => roon_api::ControlAction::Previous,
+                                Ctl::Next => roon_api::ControlAction::Next,
+                            };
+                            if let Err(e) = c.transport().control(&zone, action).await {
+                                crate::app::log(&format!("Steuerung: {e}"));
+                            }
+                        }
+                        continue;
+                    }
+                    Req::Volume(list) => {
+                        if let Some(c) = &c {
+                            for (out, v) in list {
+                                if let Err(e) = c.transport().change_volume(&out, roon_api::VolumeMode::Absolute, v).await {
+                                    crate::app::log(&format!("Lautstärke: {e}"));
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                    Req::VolumeStep(outs, n) => {
+                        if let Some(c) = &c {
+                            for out in outs {
+                                if let Err(e) = c.transport().change_volume(&out, roon_api::VolumeMode::RelativeStep, n as f64).await {
+                                    crate::app::log(&format!("Lautstärke: {e}"));
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                    Req::Mute(outs, on) => {
+                        if let Some(c) = &c {
+                            let how = if on { roon_api::MuteAction::Mute } else { roon_api::MuteAction::Unmute };
+                            for out in outs {
+                                if let Err(e) = c.transport().mute(&out, how).await {
+                                    crate::app::log(&format!("Stumm: {e}"));
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                    other => other,
+                };
                 let notify = notify.clone();
                 let fallback = cover_port.load(Ordering::SeqCst);
                 tokio::spawn(async move {
@@ -131,6 +211,7 @@ async fn run(notify: Notify, mut req_rx: UnboundedReceiver<Req>, state_path: Pat
                                 }
                             }
                         }
+                        Req::Control(..) | Req::Volume(..) | Req::VolumeStep(..) | Req::Mute(..) => {}
                     }
                 });
             }

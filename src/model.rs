@@ -16,6 +16,52 @@ pub struct Track {
     pub length: Option<f64>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VolKind {
+    Number,
+    Db,
+    /// nur lauter/leiser, kein Wert
+    Incremental,
+}
+
+/// Lautstärke eines Ausgangs
+#[derive(Clone, Debug, PartialEq)]
+pub struct OutputVol {
+    pub id: String,
+    pub kind: VolKind,
+    pub min: f64,
+    pub max: f64,
+    pub value: f64,
+    pub step: f64,
+    pub muted: bool,
+}
+
+impl OutputVol {
+    pub fn frac(&self) -> f32 {
+        if self.max > self.min {
+            ((self.value - self.min) / (self.max - self.min)).clamp(0.0, 1.0) as f32
+        } else {
+            0.0
+        }
+    }
+
+    /// Wert für einen Anteil 0..1, auf die Schrittweite gerundet
+    pub fn value_for(&self, frac: f32) -> f64 {
+        let v = self.min + (self.max - self.min) * frac.clamp(0.0, 1.0) as f64;
+        let step = if self.step > 0.0 { self.step } else { 1.0 };
+        (self.min + ((v - self.min) / step).round() * step).clamp(self.min, self.max)
+    }
+
+    pub fn label_for(&self, value: f64) -> String {
+        match self.kind {
+            VolKind::Number => format!("{value:.0}"),
+            VolKind::Db if self.step > 0.0 && self.step < 1.0 => format!("{value:.1} dB"),
+            VolKind::Db => format!("{value:.0} dB"),
+            VolKind::Incremental => String::new(),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct ZoneInfo {
     pub id: String,
@@ -23,6 +69,12 @@ pub struct ZoneInfo {
     pub state: PlayState,
     pub track: Option<Track>,
     pub seek: Option<f64>,
+    /// Ausgänge mit regelbarer Lautstärke
+    pub outputs: Vec<OutputVol>,
+    pub can_prev: bool,
+    pub can_next: bool,
+    pub can_play: bool,
+    pub can_pause: bool,
 }
 
 impl ZoneInfo {
@@ -50,9 +102,24 @@ pub struct QueueEntry {
     pub length: Option<f64>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ctl {
+    PlayPause,
+    Prev,
+    Next,
+}
+
 /// Anfragen von der Oberfläche an den Hintergrund-Thread.
 pub enum Req {
     Cover(String),
+    /// Zone, Aktion
+    Control(String, Ctl),
+    /// (Ausgang, absoluter Wert)
+    Volume(Vec<(String, f64)>),
+    /// Ausgänge, Schritte (+/-)
+    VolumeStep(Vec<String>, i32),
+    /// Ausgänge, stumm
+    Mute(Vec<String>, bool),
     /// Wiedergabeliste einer Zone abrufen
     Queue(String),
     /// Zone, Queue-Eintrag

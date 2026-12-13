@@ -9,6 +9,7 @@ Bildschirmposition. Es blendet sich entweder nur bei einem neuen Titel ein oder 
 - Button **Wiedergabeliste**: zeigt die nächsten Titel, ein Klick spielt ab diesem Titel
 - Button **Wiedergabegerät**: wählt, von welcher Zone das Panel die Infos zeigt
 - Position im Titel und Titellänge am Fortschrittsbalken
+- Zurück, Play/Pause, Vor und Lautstärke (Regler, Stummschalten, Mausrad)
 - Erscheint auch, solange die Maus über dem Tray-Symbol schwebt
 - Nimmt keinen Fokus, erscheint nicht in Taskleiste oder Alt+Tab; Menüs folgen dem dunklen Windows-Design
 - Scharf bei jeder Windows-Skalierung (Per-Monitor-DPI)
@@ -35,6 +36,10 @@ Bildschirmposition. Es blendet sich entweder nur bei einem neuen Titel ein oder 
      wenn das Panel oben sitzt); Klick auf einen Titel spielt ab dort, Mausrad scrollt
    - **Lautsprecher-Button:** Wiedergabegerät (Zone) wählen, dessen Infos das Panel zeigt
    - Erneuter Klick auf den Button oder ein Klick daneben klappt die Liste wieder zu
+   - **⏮ ⏯ ⏭:** Zurück, Play/Pause, Vor (nicht verfügbare Aktionen sind abgeblendet)
+   - **Lautstärke:** Regler ziehen oder klicken, Lautsprechersymbol schaltet stumm,
+     Mausrad über dem Panel ändert die Lautstärke. Geräte ohne festen Wert zeigen −/+.
+     Bei gruppierten Zonen werden alle Ausgänge anteilig mitgeregelt.
    - Solange die Maus über dem Panel ist, bleibt es sichtbar
 
 Einstellungen, Roon-Kopplung und `log.txt` liegen in `%APPDATA%\RoonNowPlayingOverlay`.

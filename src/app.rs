@@ -2,8 +2,8 @@
 use crate::roon;
 use roon_nowplaying::config::{Config, Corner, Mode};
 use roon_nowplaying::demo::{self, DEMO_ZONE_ID, Demo};
-use roon_nowplaying::model::{Msg, PlayState, QueueEntry, Req, ZoneInfo, fmt_time};
-use roon_nowplaying::render::{self, Fonts, Hit, ListRow, ListView, Mark, Renderer, SLIDE, View};
+use roon_nowplaying::model::{Ctl, Msg, OutputVol, PlayState, QueueEntry, Req, VolKind, ZoneInfo, fmt_time};
+use roon_nowplaying::render::{self, Controls, Fonts, Hit, ListRow, ListView, Mark, Renderer, SLIDE, View, VolView};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
@@ -532,6 +532,11 @@ struct App {
     hook: Option<HHOOK>,
     dr: Drawer,
     queue_wanted: bool,
+    /// Regler wird gezogen (Anteil 0..1)
+    vol_drag: Option<f32>,
+    /// nach dem Loslassen kurz den gezogenen Wert zeigen, bis Roon nachzieht
+    vol_hold: Option<(f32, Instant)>,
+    vol_sent: Instant,
     icon: HICON,
     cfg: Config,
     cfg_path: PathBuf,
@@ -777,6 +782,7 @@ impl App {
                     show_progress: self.cfg.show_progress,
                     hover: self.hover,
                     active: self.active_button(),
+                    controls: Some(self.controls_view(&e.z)),
                 };
                 self.renderer.render(&view, s)
             }
@@ -792,6 +798,7 @@ impl App {
                     show_progress: false,
                     hover: self.hover,
                     active: self.active_button(),
+                    controls: None,
                 };
                 self.renderer.render(&view, s)
             }
@@ -1067,15 +1074,166 @@ impl App {
 
     // ------------------------------------------------ Maus auf dem Panel
 
-    fn hit_at(&self, lp: LPARAM) -> Hit {
+    fn lp_logical(&self, lp: LPARAM) -> (f32, f32) {
         let x = (lp.0 & 0xFFFF) as i16 as f32;
         let y = ((lp.0 >> 16) & 0xFFFF) as i16 as f32;
         let s = self.place.scale.max(0.1);
-        // Während der Gleitanimation ist das Fenster verschoben; der Inhalt nicht.
-        render::hit_test(x / s, y / s)
+        (x / s, y / s)
+    }
+
+    fn hit_at(&self, lp: LPARAM) -> Hit {
+        let (x, y) = self.lp_logical(lp);
+        let h = render::hit_test(x, y);
+        let zone = self.current_entry().filter(|e| e.z.track.is_some()).map(|e| &e.z);
+        match h {
+            Hit::Prev | Hit::PlayPause | Hit::Next if zone.is_none() => Hit::Card,
+            Hit::Mute | Hit::Volume => match zone.and_then(|z| z.outputs.first()) {
+                None => Hit::Card,
+                Some(o) if h == Hit::Volume && o.kind == VolKind::Incremental => render::vol_button_hit(x),
+                Some(_) => h,
+            },
+            other => other,
+        }
+    }
+
+    fn controls_view(&self, z: &ZoneInfo) -> Controls {
+        let playing = z.state == PlayState::Playing;
+        let volume = z.outputs.first().map(|o| {
+            let frac = self
+                .vol_drag
+                .or_else(|| self.vol_hold.filter(|(_, t)| Instant::now() < *t).map(|(f, _)| f))
+                .unwrap_or_else(|| o.frac());
+            VolView {
+                incremental: o.kind == VolKind::Incremental,
+                frac,
+                label: o.label_for(if self.vol_drag.is_some() || self.vol_hold.is_some_and(|(_, t)| Instant::now() < t) {
+                    o.value_for(frac)
+                } else {
+                    o.value
+                }),
+                muted: o.muted,
+            }
+        });
+        Controls {
+            can_prev: z.can_prev,
+            can_next: z.can_next,
+            can_play_pause: if playing { z.can_pause } else { z.can_play },
+            playing,
+            volume,
+        }
+    }
+
+    fn current_outputs(&self) -> Vec<OutputVol> {
+        self.current_entry().map(|e| e.z.outputs.clone()).unwrap_or_default()
+    }
+
+    fn demo_changed(&mut self) {
+        if let Some(d) = &self.demo {
+            let z = d.zone();
+            self.upsert(z);
+        }
+        self.refresh();
+    }
+
+    fn control(&mut self, c: Ctl) {
+        if let Some(d) = self.demo.as_mut() {
+            d.control(c);
+            self.demo_changed();
+            return;
+        }
+        if let Some(id) = self.current.clone() {
+            let _ = self.req_tx.send(Req::Control(id, c));
+        }
+    }
+
+    fn set_volume(&mut self, frac: f32) {
+        let outs = self.current_outputs();
+        if let Some(d) = self.demo.as_mut() {
+            if let Some(o) = outs.first() {
+                d.set_volume(o.value_for(frac));
+            }
+            self.demo_changed();
+            return;
+        }
+        let list: Vec<(String, f64)> = outs
+            .iter()
+            .filter(|o| o.kind != VolKind::Incremental)
+            .map(|o| (o.id.clone(), o.value_for(frac)))
+            .collect();
+        if !list.is_empty() {
+            let _ = self.req_tx.send(Req::Volume(list));
+        }
+    }
+
+    fn step_volume(&mut self, n: i32) {
+        if n == 0 {
+            return;
+        }
+        if let Some(d) = self.demo.as_mut() {
+            d.step_volume(n);
+            self.demo_changed();
+            return;
+        }
+        let ids: Vec<String> = self.current_outputs().into_iter().map(|o| o.id).collect();
+        if !ids.is_empty() {
+            let _ = self.req_tx.send(Req::VolumeStep(ids, n));
+        }
+    }
+
+    fn toggle_mute(&mut self) {
+        let outs = self.current_outputs();
+        let Some(first) = outs.first() else { return };
+        let on = !first.muted;
+        if let Some(d) = self.demo.as_mut() {
+            d.set_muted(on);
+            self.demo_changed();
+            return;
+        }
+        let _ = self.req_tx.send(Req::Mute(outs.into_iter().map(|o| o.id).collect(), on));
+    }
+
+    fn drag_volume(&mut self, lp: LPARAM, force_send: bool) {
+        let (x, _) = self.lp_logical(lp);
+        let f = render::volume_frac(x);
+        self.vol_drag = Some(f);
+        if force_send || self.vol_sent.elapsed() >= Duration::from_millis(70) {
+            self.vol_sent = Instant::now();
+            self.set_volume(f);
+        }
+        self.redraw();
+    }
+
+    fn end_drag(&mut self, lp: Option<LPARAM>) {
+        if self.vol_drag.is_none() {
+            return;
+        }
+        if let Some(lp) = lp {
+            self.drag_volume(lp, true);
+        }
+        if let Some(f) = self.vol_drag.take() {
+            self.vol_hold = Some((f, Instant::now() + Duration::from_millis(1200)));
+        }
+        unsafe {
+            let _ = ReleaseCapture();
+        }
+        self.redraw();
+    }
+
+    fn wheel(&mut self, wp: WPARAM) {
+        let delta = ((wp.0 >> 16) & 0xFFFF) as i16 as i32;
+        let notches = (delta as f32 / 120.0).round() as i32;
+        let n = if notches == 0 { delta.signum() } else { notches };
+        if self.current_entry().is_some_and(|e| !e.z.outputs.is_empty()) {
+            self.vol_hold = None;
+            self.step_volume(n);
+        }
     }
 
     fn mouse_move(&mut self, lp: LPARAM) {
+        if self.vol_drag.is_some() {
+            self.drag_volume(lp, false);
+            return;
+        }
         if !self.tracking {
             let mut tme = TRACKMOUSEEVENT {
                 cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
@@ -1118,9 +1276,20 @@ impl App {
 
     fn mouse_down(&mut self, lp: LPARAM) {
         self.pressed = self.hit_at(lp);
+        if self.pressed == Hit::Volume {
+            unsafe {
+                SetCapture(self.overlay);
+            }
+            self.drag_volume(lp, true);
+        }
     }
 
     fn mouse_up(&mut self, lp: LPARAM) {
+        if self.vol_drag.is_some() {
+            self.pressed = Hit::None;
+            self.end_drag(Some(lp));
+            return;
+        }
         let h = self.hit_at(lp);
         let pressed = std::mem::take(&mut self.pressed);
         if h != pressed {
@@ -1149,7 +1318,13 @@ impl App {
                     self.open_drawer(DrawerKind::Zones, rows, actions, String::new());
                 }
             }
-            Hit::None => {}
+            Hit::Prev => self.control(Ctl::Prev),
+            Hit::PlayPause => self.control(Ctl::PlayPause),
+            Hit::Next => self.control(Ctl::Next),
+            Hit::Mute => self.toggle_mute(),
+            Hit::VolDown => self.step_volume(-1),
+            Hit::VolUp => self.step_volume(1),
+            Hit::Volume | Hit::None => {}
         }
     }
 
@@ -1692,6 +1867,14 @@ unsafe extern "system" fn overlay_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
             with_app(|a| a.mouse_up(lp));
             LRESULT(0)
         }
+        WM_MOUSEWHEEL => {
+            with_app(|a| a.wheel(wp));
+            LRESULT(0)
+        }
+        WM_CAPTURECHANGED => {
+            with_app(|a| a.end_drag(None));
+            LRESULT(0)
+        }
         WM_SETCURSOR => {
             let over = with_app(|a| a.hover != Hit::None).unwrap_or(false);
             if over {
@@ -1995,6 +2178,9 @@ pub fn run() {
                 tracking: false,
             },
             queue_wanted: false,
+            vol_drag: None,
+            vol_hold: None,
+            vol_sent: Instant::now(),
             icon,
             cfg,
             cfg_path,

@@ -8,16 +8,16 @@ use tiny_skia::{
 };
 
 /// Fenstergröße in logischen Pixeln (die Karte plus Platz für den Schatten).
-pub const WIN_W: f32 = 460.0;
-pub const WIN_H: f32 = 144.0;
+pub const WIN_W: f32 = 480.0;
+pub const WIN_H: f32 = 168.0;
 pub const CARD_X: f32 = 20.0;
 pub const CARD_Y: f32 = 20.0;
-pub const CARD_W: f32 = 420.0;
-pub const CARD_H: f32 = 104.0;
+pub const CARD_W: f32 = 440.0;
+pub const CARD_H: f32 = 128.0;
 /// Wie weit die Karte beim Ein-/Ausblenden gleitet (logische Pixel).
 pub const SLIDE: f32 = 12.0;
 
-const COVER: f32 = 84.0;
+const COVER: f32 = 108.0;
 const PAD: f32 = 10.0;
 const GAP: f32 = 14.0;
 const BTN: f32 = 28.0;
@@ -26,6 +26,16 @@ const BTN_QUEUE_Y: f32 = CARD_Y + CARD_H / 2.0 - BTN - 4.0;
 const BTN_SOURCE_Y: f32 = CARD_Y + CARD_H / 2.0 + 4.0;
 const TEXT_X: f32 = CARD_X + PAD + COVER + GAP;
 const TEXT_R: f32 = BTN_X - 10.0;
+// Bedienzeile
+const CTL_Y: f32 = CARD_Y + 106.0; // Mitte der Zeile
+const CTL_PREV_X: f32 = TEXT_X + 12.0;
+const CTL_PLAY_X: f32 = TEXT_X + 46.0;
+const CTL_NEXT_X: f32 = TEXT_X + 80.0;
+const CTL_MUTE_X: f32 = TEXT_X + 124.0;
+const VOL_X0: f32 = TEXT_X + 142.0;
+const VOL_X1: f32 = TEXT_R - 42.0;
+const VOL_DOWN_X: f32 = TEXT_X + 156.0;
+const VOL_UP_X: f32 = TEXT_X + 188.0;
 
 // ---------------------------------------------------------------- Schriften
 
@@ -302,6 +312,18 @@ pub enum Hit {
     Card,
     Queue,
     Source,
+    Prev,
+    PlayPause,
+    Next,
+    Mute,
+    Volume,
+    VolDown,
+    VolUp,
+}
+
+/// Anteil 0..1 auf dem Lautstärkeregler für eine x-Position (logisch).
+pub fn volume_frac(x: f32) -> f32 {
+    ((x - VOL_X0) / (VOL_X1 - VOL_X0)).clamp(0.0, 1.0)
 }
 
 /// Trefferprüfung in logischen Koordinaten (relativ zur Fensterecke).
@@ -316,7 +338,34 @@ pub fn hit_test(x: f32, y: f32) -> Hit {
     if inside(BTN_X - 3.0, BTN_SOURCE_Y - 3.0, BTN + 6.0, BTN + 6.0) {
         return Hit::Source;
     }
+    let row = |cx: f32, r: f32| inside(cx - r, CTL_Y - 14.0, 2.0 * r, 28.0);
+    if row(CTL_PREV_X, 15.0) {
+        return Hit::Prev;
+    }
+    if row(CTL_PLAY_X, 17.0) {
+        return Hit::PlayPause;
+    }
+    if row(CTL_NEXT_X, 15.0) {
+        return Hit::Next;
+    }
+    if row(CTL_MUTE_X, 12.0) {
+        return Hit::Mute;
+    }
+    if inside(VOL_X0 - 6.0, CTL_Y - 12.0, VOL_X1 - VOL_X0 + 12.0, 24.0) {
+        return Hit::Volume; // bzw. −/+ bei Geräten ohne festen Wert, siehe vol_button_hit
+    }
     Hit::Card
+}
+
+/// Bei Geräten mit schrittweiser Lautstärke liegen dort −/+.
+pub fn vol_button_hit(x: f32) -> Hit {
+    if (x - VOL_DOWN_X).abs() <= 14.0 {
+        Hit::VolDown
+    } else if (x - VOL_UP_X).abs() <= 14.0 {
+        Hit::VolUp
+    } else {
+        Hit::Card
+    }
 }
 
 /// Bildschirmrechteck eines Buttons in logischen Koordinaten (x, y, w, h).
@@ -343,6 +392,25 @@ pub struct View<'a> {
     pub hover: Hit,
     /// Button, dessen Liste gerade aufgeklappt ist
     pub active: Hit,
+    pub controls: Option<Controls>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Controls {
+    pub can_prev: bool,
+    pub can_next: bool,
+    pub can_play_pause: bool,
+    pub playing: bool,
+    pub volume: Option<VolView>,
+}
+
+#[derive(Clone, Debug)]
+pub struct VolView {
+    /// nur −/+ (kein fester Wert)
+    pub incremental: bool,
+    pub frac: f32,
+    pub label: String,
+    pub muted: bool,
 }
 
 pub struct Renderer {
@@ -376,6 +444,67 @@ fn icon_queue(pm: &mut Pixmap, cx: f32, cy: f32, s: f32, a: u8) {
     if let Some(t) = pb.finish() {
         fill(pm, &t, &p);
     }
+}
+
+fn tri(pm: &mut Pixmap, pts: [(f32, f32); 3], p: &Paint) {
+    let mut pb = PathBuilder::new();
+    pb.move_to(pts[0].0, pts[0].1);
+    pb.line_to(pts[1].0, pts[1].1);
+    pb.line_to(pts[2].0, pts[2].1);
+    pb.close();
+    if let Some(t) = pb.finish() {
+        fill(pm, &t, p);
+    }
+}
+
+fn bar(pm: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, p: &Paint) {
+    fill(pm, &rrect(x, y, w, h, (w.min(h) / 2.0).min(1.2 * h)), p);
+}
+
+/// Zurück (dir = -1) bzw. Vor (dir = 1)
+fn icon_skip(pm: &mut Pixmap, cx: f32, cy: f32, s: f32, dir: f32, a: u8) {
+    let p = paint(242, 242, 244, a);
+    let h = 5.5 * s;
+    tri(pm, [(cx - dir * 5.0 * s, cy - h), (cx + dir * 4.0 * s, cy), (cx - dir * 5.0 * s, cy + h)], &p);
+    let bx = cx + dir * 4.5 * s - 1.0 * s;
+    bar(pm, bx, cy - h, 2.2 * s, 2.0 * h, &p);
+}
+
+/// Lautsprecher mit Wellen bzw. Kreuz (stumm)
+fn icon_speaker(pm: &mut Pixmap, cx: f32, cy: f32, s: f32, muted: bool, a: u8) {
+    let p = paint(242, 242, 244, a);
+    let x = cx - 7.0 * s;
+    let mut pb = PathBuilder::new();
+    pb.move_to(x, cy - 2.5 * s);
+    pb.line_to(x + 3.0 * s, cy - 2.5 * s);
+    pb.line_to(x + 7.0 * s, cy - 6.0 * s);
+    pb.line_to(x + 7.0 * s, cy + 6.0 * s);
+    pb.line_to(x + 3.0 * s, cy + 2.5 * s);
+    pb.line_to(x, cy + 2.5 * s);
+    pb.close();
+    if let Some(t) = pb.finish() {
+        fill(pm, &t, &p);
+    }
+    let st = Stroke { width: 1.5 * s, line_cap: tiny_skia::LineCap::Round, ..Stroke::default() };
+    let mut pb = PathBuilder::new();
+    if muted {
+        pb.move_to(x + 10.0 * s, cy - 3.0 * s);
+        pb.line_to(x + 16.0 * s, cy + 3.0 * s);
+        pb.move_to(x + 16.0 * s, cy - 3.0 * s);
+        pb.line_to(x + 10.0 * s, cy + 3.0 * s);
+    } else {
+        pb.move_to(x + 9.5 * s, cy - 3.0 * s);
+        pb.quad_to(x + 12.0 * s, cy, x + 9.5 * s, cy + 3.0 * s);
+        pb.move_to(x + 12.0 * s, cy - 6.0 * s);
+        pb.quad_to(x + 16.5 * s, cy, x + 12.0 * s, cy + 6.0 * s);
+    }
+    if let Some(t) = pb.finish() {
+        pm.stroke_path(&t, &p, &st, Transform::identity(), None);
+    }
+}
+
+fn hover_bg(pm: &mut Pixmap, cx: f32, cy: f32, r: f32, s: f32) {
+    fill(pm, &rrect((cx - r) * s, (cy - 13.0) * s, 2.0 * r * s, 26.0 * s, 7.0 * s), &paint(255, 255, 255, 32));
 }
 
 /// Wiedergabegerät: Lautsprecher
@@ -536,7 +665,7 @@ impl Renderer {
         let maxw = (TEXT_R - TEXT_X) * s;
         let has_row = v.show_progress && (v.length.is_some() || v.elapsed.is_some());
         let off = if has_row { 0.0 } else { 8.0 };
-        let base_title = (50.0 + off) * s;
+        let base_title = (46.0 + off) * s;
         let (mut title_x, mut title_w) = (tx, maxw);
         if v.paused {
             let bar_h = 10.0 * s;
@@ -552,14 +681,14 @@ impl Renderer {
         let fg = [242, 242, 244];
         if let Some(f) = &self.fonts {
             f.draw(&mut pm, v.title, 1, 15.0 * s, title_x, base_title, title_w, fg, 1.0);
-            f.draw(&mut pm, v.artist, 0, 13.0 * s, tx, (69.0 + off) * s, maxw, fg, 0.85);
-            f.draw(&mut pm, v.album, 0, 12.0 * s, tx, (86.0 + off) * s, maxw, fg, 0.55);
+            f.draw(&mut pm, v.artist, 0, 13.0 * s, tx, (65.0 + off) * s, maxw, fg, 0.85);
+            f.draw(&mut pm, v.album, 0, 12.0 * s, tx, (82.0 + off) * s, maxw, fg, 0.55);
         }
 
         // Zeitzeile: Position | Balken | Länge
         if has_row {
             let tpx = 11.0 * s;
-            let base = 112.0 * s;
+            let base = 103.0 * s;
             let elapsed = v.elapsed.unwrap_or(0.0).max(0.0);
             let el_txt = crate::model::fmt_time(match v.length {
                 Some(l) => elapsed.min(l),
@@ -593,8 +722,80 @@ impl Renderer {
                 }
             }
         }
+        if let Some(c) = &v.controls {
+            self.draw_controls(&mut pm, c, v.hover, s);
+        }
         let _ = Color::TRANSPARENT;
         pm
+    }
+
+    fn draw_controls(&self, pm: &mut Pixmap, c: &Controls, hover: Hit, s: f32) {
+        let cy = CTL_Y * s;
+        let a = |enabled: bool, h: Hit| if !enabled { 60 } else if hover == h { 255 } else { 190 };
+        if hover == Hit::Prev && c.can_prev {
+            hover_bg(pm, CTL_PREV_X, CTL_Y, 14.0, s);
+        }
+        if hover == Hit::Next && c.can_next {
+            hover_bg(pm, CTL_NEXT_X, CTL_Y, 14.0, s);
+        }
+        icon_skip(pm, CTL_PREV_X * s, cy, s, -1.0, a(c.can_prev, Hit::Prev));
+        icon_skip(pm, CTL_NEXT_X * s, cy, s, 1.0, a(c.can_next, Hit::Next));
+
+        // Play/Pause: heller Kreis mit dunklem Symbol
+        let ca = if !c.can_play_pause { 70 } else if hover == Hit::PlayPause { 255 } else { 225 };
+        let r = if hover == Hit::PlayPause && c.can_play_pause { 14.5 } else { 13.5 };
+        let mut pb = PathBuilder::new();
+        pb.push_circle(CTL_PLAY_X * s, cy, r * s);
+        if let Some(circle) = pb.finish() {
+            fill(pm, &circle, &paint(242, 242, 244, ca));
+        }
+        let dark = paint(22, 22, 26, 255);
+        let px = CTL_PLAY_X * s;
+        if c.playing {
+            bar(pm, px - 4.5 * s, cy - 5.5 * s, 3.0 * s, 11.0 * s, &dark);
+            bar(pm, px + 1.5 * s, cy - 5.5 * s, 3.0 * s, 11.0 * s, &dark);
+        } else {
+            tri(pm, [(px - 3.5 * s, cy - 6.0 * s), (px + 6.0 * s, cy), (px - 3.5 * s, cy + 6.0 * s)], &dark);
+        }
+
+        // Lautstärke
+        let Some(vol) = &c.volume else { return };
+        if hover == Hit::Mute {
+            hover_bg(pm, CTL_MUTE_X, CTL_Y, 13.0, s);
+        }
+        icon_speaker(pm, CTL_MUTE_X * s, cy, s, vol.muted, if hover == Hit::Mute { 255 } else { 190 });
+        if vol.incremental {
+            for (x, plus, h) in [(VOL_DOWN_X, false, Hit::VolDown), (VOL_UP_X, true, Hit::VolUp)] {
+                if hover == h {
+                    hover_bg(pm, x, CTL_Y, 13.0, s);
+                }
+                let p = paint(242, 242, 244, if hover == h { 255 } else { 190 });
+                bar(pm, (x - 5.0) * s, cy - 0.9 * s, 10.0 * s, 1.8 * s, &p);
+                if plus {
+                    bar(pm, x * s - 0.9 * s, cy - 5.0 * s, 1.8 * s, 10.0 * s, &p);
+                }
+            }
+            return;
+        }
+        let (x0, x1) = (VOL_X0 * s, VOL_X1 * s);
+        let h = (3.0 * s).max(2.0);
+        fill(pm, &rrect(x0, cy - h / 2.0, x1 - x0, h, h / 2.0), &paint(255, 255, 255, 38));
+        let fx = x0 + (x1 - x0) * vol.frac.clamp(0.0, 1.0);
+        let fa = if vol.muted { 110 } else { 242 };
+        if fx - x0 >= h {
+            fill(pm, &rrect(x0, cy - h / 2.0, fx - x0, h, h / 2.0), &paint(242, 242, 244, fa));
+        }
+        let kr = if hover == Hit::Volume { 6.0 } else { 5.0 };
+        let mut pb = PathBuilder::new();
+        pb.push_circle(fx, cy, kr * s);
+        if let Some(k) = pb.finish() {
+            fill(pm, &k, &paint(242, 242, 244, if vol.muted { 150 } else { 255 }));
+        }
+        if let Some(f) = &self.fonts {
+            let tpx = 11.0 * s;
+            let w = f.measure(&vol.label, 0, tpx);
+            f.draw(pm, &vol.label, 0, tpx, TEXT_R * s - w, cy + 4.0 * s, f32::MAX, [242, 242, 244], 0.6);
+        }
     }
 }
 

@@ -1,5 +1,5 @@
 //! Demo-Modus ohne Roon: eine Fake-Zone, die alle 20 Sekunden den Titel wechselt.
-use crate::model::{PlayState, QueueEntry, Track, ZoneInfo};
+use crate::model::{Ctl, OutputVol, PlayState, QueueEntry, Track, VolKind, ZoneInfo};
 
 pub const DEMO_ZONE_ID: &str = "demo-zone";
 const LEN: f64 = 20.0;
@@ -21,11 +21,14 @@ const TRACKS: &[(&str, &str, &str, [u8; 3], [u8; 3])] = &[
 pub struct Demo {
     i: usize,
     seek: f64,
+    paused: bool,
+    volume: f64,
+    muted: bool,
 }
 
 impl Default for Demo {
     fn default() -> Self {
-        Self { i: 0, seek: 0.0 }
+        Self { i: 0, seek: 0.0, paused: false, volume: 40.0, muted: false }
     }
 }
 
@@ -35,7 +38,7 @@ impl Demo {
         ZoneInfo {
             id: DEMO_ZONE_ID.into(),
             name: "Demo-Zone".into(),
-            state: PlayState::Playing,
+            state: if self.paused { PlayState::Paused } else { PlayState::Playing },
             track: Some(Track {
                 title: t.into(),
                 artist: a.into(),
@@ -44,7 +47,54 @@ impl Demo {
                 length: Some(LEN),
             }),
             seek: Some(self.seek),
+            outputs: vec![OutputVol {
+                id: "demo-out".into(),
+                kind: VolKind::Number,
+                min: 0.0,
+                max: 100.0,
+                value: self.volume,
+                step: 1.0,
+                muted: self.muted,
+            }],
+            can_prev: true,
+            can_next: true,
+            can_play: true,
+            can_pause: true,
         }
+    }
+
+    pub fn control(&mut self, c: Ctl) {
+        match c {
+            Ctl::PlayPause => self.paused = !self.paused,
+            Ctl::Next => {
+                self.i += 1;
+                self.seek = 0.0;
+            }
+            Ctl::Prev => {
+                if self.seek > 3.0 {
+                    self.seek = 0.0;
+                } else {
+                    self.i = (self.i + TRACKS.len() - 1) % TRACKS.len();
+                    self.seek = 0.0;
+                }
+            }
+        }
+    }
+
+    pub fn set_volume(&mut self, v: f64) {
+        self.volume = v.clamp(0.0, 100.0);
+    }
+
+    pub fn step_volume(&mut self, n: i32) {
+        self.set_volume(self.volume + n as f64);
+    }
+
+    pub fn set_muted(&mut self, m: bool) {
+        self.muted = m;
+    }
+
+    pub fn muted(&self) -> bool {
+        self.muted
     }
 
     /// Wiedergabeliste ab dem aktuellen Titel.
@@ -66,6 +116,9 @@ impl Demo {
 
     /// Eine Sekunde weiter. Liefert `true`, wenn ein neuer Titel beginnt.
     pub fn tick(&mut self) -> bool {
+        if self.paused {
+            return false;
+        }
         self.seek += 1.0;
         if self.seek >= LEN {
             self.seek = 0.0;
