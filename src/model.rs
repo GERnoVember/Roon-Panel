@@ -41,6 +41,31 @@ impl ZoneInfo {
     }
 }
 
+/// Eintrag der Wiedergabeliste.
+#[derive(Clone, Debug)]
+pub struct QueueEntry {
+    pub id: u64,
+    pub title: String,
+    pub artist: String,
+    pub length: Option<f64>,
+}
+
+/// Anfragen von der Oberfläche an den Hintergrund-Thread.
+pub enum Req {
+    Cover(String),
+    /// Wiedergabeliste einer Zone abrufen
+    Queue(String),
+    /// Zone, Queue-Eintrag
+    PlayFromHere(String, u64),
+}
+
+/// Formatiert Sekunden als m:ss bzw. h:mm:ss.
+pub fn fmt_time(secs: f64) -> String {
+    let t = secs.max(0.0) as u64;
+    let (h, m, s) = (t / 3600, (t / 60) % 60, t % 60);
+    if h > 0 { format!("{h}:{m:02}:{s:02}") } else { format!("{m}:{s:02}") }
+}
+
 /// Nachrichten vom Hintergrund-Thread (Roon) an die Oberfläche.
 pub enum Msg {
     Status(String),
@@ -51,4 +76,6 @@ pub enum Msg {
     Removed(String),
     Seek(String, Option<f64>),
     Cover(String, Option<image::RgbaImage>),
+    /// Zone, Ergebnis (Einträge oder Fehlertext)
+    Queue(String, Result<Vec<QueueEntry>, String>),
 }

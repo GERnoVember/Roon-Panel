@@ -1,6 +1,6 @@
 [package]
 name = "roon-nowplaying"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 
 [dependencies]
@@ -23,3 +23,7 @@ lto = true
 codegen-units = 1
 panic = "abort"
 strip = true
+
+[patch.crates-io]
+# Lokale Kopie mit Wiedergabeliste (get_queue, play_from_here)
+roon-api = { path = "vendor/roon-api" }

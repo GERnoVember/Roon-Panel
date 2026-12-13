@@ -2,8 +2,8 @@
 use crate::roon;
 use roon_nowplaying::config::{Config, Corner, Mode};
 use roon_nowplaying::demo::{self, DEMO_ZONE_ID, Demo};
-use roon_nowplaying::model::{Msg, PlayState, ZoneInfo};
-use roon_nowplaying::render::{self, Fonts, Renderer, SLIDE, View};
+use roon_nowplaying::model::{Msg, PlayState, QueueEntry, Req, ZoneInfo, fmt_time};
+use roon_nowplaying::render::{self, Fonts, Hit, Renderer, SLIDE, View};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
@@ -15,17 +15,25 @@ use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
 use windows::Win32::System::SystemInformation::GetLocalTime;
-use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::System::Threading::{
+    CreateMutexW, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+};
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{PCWSTR, w};
+use windows::core::{GUID, PCSTR, PCWSTR, PWSTR, w};
 
 const WM_APP_ROON: u32 = WM_APP + 1;
 const WM_APP_TRAY: u32 = WM_APP + 2;
+const WM_APP_MENU: u32 = WM_APP + 3;
+const MENU_QUEUE: usize = 1;
+const MENU_SOURCE: usize = 2;
+// Nicht in der windows-Crate enthalten
+const WM_MOUSELEAVE_: u32 = 0x02A3;
+const NIN_KEYSELECT_: u32 = WM_USER + 1;
 const TIMER_TICK: usize = 1;
 const TIMER_ANIM: usize = 2;
 const HOTKEY_ID: i32 = 1;
@@ -162,6 +170,148 @@ fn set_autostart(on: bool) {
     }
 }
 
+// ---------------------------------------------------------------- Dunkle Menüs
+
+/// Undokumentierte uxtheme-Funktionen (seit Windows 10 1903), die auch Explorer & Co. nutzen:
+/// Menüs folgen damit dem hellen/dunklen Windows-Design.
+fn uxtheme_fn(ordinal: usize) -> Option<unsafe extern "system" fn() -> isize> {
+    unsafe {
+        let h = LoadLibraryExW(w!("uxtheme.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32).ok()?;
+        GetProcAddress(h, PCSTR(ordinal as *const u8))
+    }
+}
+
+fn enable_dark_menus(hwnd: HWND) {
+    unsafe {
+        if let Some(f) = uxtheme_fn(135) {
+            // SetPreferredAppMode(AllowDark = 1)
+            let f: unsafe extern "system" fn(i32) -> i32 = std::mem::transmute(f);
+            f(1);
+        }
+        if let Some(f) = uxtheme_fn(133) {
+            // AllowDarkModeForWindow(hwnd, TRUE)
+            let f: unsafe extern "system" fn(HWND, i32) -> i32 = std::mem::transmute(f);
+            f(hwnd, 1);
+        }
+    }
+    flush_menu_themes();
+}
+
+fn flush_menu_themes() {
+    if let Some(f) = uxtheme_fn(136) {
+        unsafe {
+            let f: unsafe extern "system" fn() = std::mem::transmute(f);
+            f();
+        }
+    }
+}
+
+// ---------------------------------------------------------------- Roon-Fenster
+
+fn find_roon_window() -> Option<HWND> {
+    unsafe extern "system" fn cb(h: HWND, lp: LPARAM) -> windows::core::BOOL {
+        unsafe {
+            let out = &mut *(lp.0 as *mut Option<HWND>);
+            if !IsWindowVisible(h).as_bool() || GetWindowTextLengthW(h) == 0 {
+                return true.into();
+            }
+            if GetWindow(h, GW_OWNER).map(|o| !o.is_invalid()).unwrap_or(false) {
+                return true.into();
+            }
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(h, Some(&mut pid));
+            if pid == 0 {
+                return true.into();
+            }
+            if let Ok(ph) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+                let mut buf = [0u16; 1024];
+                let mut len = buf.len() as u32;
+                let ok = QueryFullProcessImageNameW(ph, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len).is_ok();
+                let _ = CloseHandle(ph);
+                if ok {
+                    let path = String::from_utf16_lossy(&buf[..len as usize]);
+                    let name = path.rsplit('\\').next().unwrap_or("");
+                    if name.eq_ignore_ascii_case("Roon.exe") {
+                        *out = Some(h);
+                        return false.into();
+                    }
+                }
+            }
+            true.into()
+        }
+    }
+    let mut found: Option<HWND> = None;
+    unsafe {
+        let _ = EnumWindows(Some(cb), LPARAM(&mut found as *mut Option<HWND> as isize));
+    }
+    found
+}
+
+fn key_input(up: bool) -> INPUT {
+    INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: VK_MENU,
+                dwFlags: if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS::default() },
+                ..Default::default()
+            },
+        },
+    }
+}
+
+fn activate_window(h: HWND) {
+    unsafe {
+        if IsIconic(h).as_bool() {
+            let _ = ShowWindow(h, SW_RESTORE);
+        }
+        if !SetForegroundWindow(h).as_bool() {
+            // Kurzes Antippen der Alt-Taste erlaubt Windows den Fokuswechsel
+            SendInput(&[key_input(false), key_input(true)], std::mem::size_of::<INPUT>() as i32);
+            let _ = SetForegroundWindow(h);
+        }
+        let _ = BringWindowToTop(h);
+    }
+}
+
+/// Holt Roon in den Vordergrund oder startet es. Liefert false, wenn Roon nicht gefunden wurde.
+fn bring_roon() -> bool {
+    if let Some(h) = find_roon_window() {
+        activate_window(h);
+        return true;
+    }
+    let mut candidates = Vec::new();
+    for var in ["LOCALAPPDATA", "ProgramFiles", "ProgramFiles(x86)"] {
+        if let Some(base) = std::env::var_os(var) {
+            candidates.push(PathBuf::from(base).join("Roon").join("Application").join("Roon.exe"));
+        }
+    }
+    for exe in candidates {
+        if exe.exists() {
+            let e = wide(&exe.display().to_string());
+            let r = unsafe { ShellExecuteW(None, w!("open"), PCWSTR(e.as_ptr()), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL) };
+            if r.0 as isize > 32 {
+                log(&format!("Roon gestartet: {}", exe.display()));
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// & in Menütexten würde sonst als Tastenkürzel-Markierung gelten
+fn menu_text(s: &str) -> String {
+    s.replace('&', "&&")
+}
+
+fn shorten(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        s.to_string()
+    } else {
+        s.chars().take(max - 1).collect::<String>() + "…"
+    }
+}
+
 // ---------------------------------------------------------------- Monitore
 
 struct Mon {
@@ -284,6 +434,13 @@ enum Cmd {
     Quit,
 }
 
+#[derive(Clone)]
+enum PanelCmd {
+    Play(String, u64),
+    DemoJump(u64),
+    Zone(Option<String>),
+}
+
 struct App {
     ctrl: HWND,
     overlay: HWND,
@@ -292,7 +449,7 @@ struct App {
     cfg_path: PathBuf,
     dir: PathBuf,
     rx: Receiver<Msg>,
-    cover_tx: tokio::sync::mpsc::UnboundedSender<String>,
+    req_tx: tokio::sync::mpsc::UnboundedSender<Req>,
     zones: Vec<Entry>,
     current: Option<String>,
     shown_key: Option<String>,
@@ -309,6 +466,17 @@ struct App {
     demo: Option<Demo>,
     ticks: u64,
     hotkey_ok: bool,
+    /// Bereich unter dem Mauszeiger
+    hover: Hit,
+    pressed: Hit,
+    tracking: bool,
+    /// Maus schwebt über dem Tray-Symbol
+    tray_hover: bool,
+    tray_miss: u32,
+    fast_hide: bool,
+    menu_open: bool,
+    queue_for: Option<String>,
+    queue_result: Option<Result<Vec<QueueEntry>, String>>,
 }
 
 thread_local! {
@@ -386,7 +554,7 @@ impl App {
             self.covers.clear();
         }
         self.pending.insert(key.to_string());
-        let _ = self.cover_tx.send(key.to_string());
+        let _ = self.req_tx.send(Req::Cover(key.to_string()));
     }
 
     fn refresh(&mut self) {
@@ -416,6 +584,9 @@ impl App {
     }
 
     fn want_visible(&self) -> bool {
+        if self.tray_hover || self.hover != Hit::None || self.menu_open {
+            return true;
+        }
         match self.cfg.mode {
             Mode::Toast => self.toast_until.is_some_and(|t| Instant::now() < t),
             Mode::Persistent => {
@@ -492,21 +663,23 @@ impl App {
                     .image_key
                     .as_deref()
                     .and_then(|k| self.covers.get(k).and_then(|c| c.as_ref()).map(|img| (k, img)));
-                let progress = t.length.filter(|l| *l > 0.0).map(|len| {
-                    let mut pos = e.z.seek.unwrap_or(0.0);
+                let elapsed = e.z.seek.map(|pos| {
                     if e.z.state == PlayState::Playing {
-                        pos += e.seek_at.elapsed().as_secs_f64();
+                        pos + e.seek_at.elapsed().as_secs_f64()
+                    } else {
+                        pos
                     }
-                    (pos / len) as f32
                 });
                 let view = View {
                     title: &t.title,
                     artist: &t.artist,
                     album: &t.album,
                     cover,
-                    progress,
+                    elapsed,
+                    length: t.length,
                     paused: matches!(e.z.state, PlayState::Paused | PlayState::Stopped),
                     show_progress: self.cfg.show_progress,
+                    hover: self.hover,
                 };
                 self.renderer.render(&view, s)
             }
@@ -516,9 +689,11 @@ impl App {
                     artist: &status,
                     album: "",
                     cover: None,
-                    progress: None,
+                    elapsed: None,
+                    length: None,
                     paused: false,
                     show_progress: false,
+                    hover: self.hover,
                 };
                 self.renderer.render(&view, s)
             }
@@ -599,7 +774,14 @@ impl App {
         self.anim.from = self.anim.value;
         self.anim.to = target;
         self.anim.start = Instant::now();
-        self.anim.dur = if target > 0.0 { 0.30 } else { 0.45 };
+        self.anim.dur = if target > 0.0 {
+            0.30
+        } else if self.fast_hide {
+            0.12
+        } else {
+            0.45
+        };
+        self.fast_hide = false;
         unsafe {
             SetTimer(Some(self.ctrl), TIMER_ANIM, 15, None);
         }
@@ -621,6 +803,23 @@ impl App {
 
     fn tick(&mut self) {
         self.ticks += 1;
+        // Sicherheitsnetz: Maus hat das Tray-Symbol verlassen, ohne dass Windows es gemeldet hat
+        if self.tray_hover {
+            let id = NOTIFYICONIDENTIFIER {
+                cbSize: std::mem::size_of::<NOTIFYICONIDENTIFIER>() as u32,
+                hWnd: self.ctrl,
+                uID: 1,
+                guidItem: GUID::zeroed(),
+            };
+            let mut pt = POINT::default();
+            if let (Ok(r), Ok(())) = (unsafe { Shell_NotifyIconGetRect(&id) }, unsafe { GetCursorPos(&mut pt) }) {
+                let inside = pt.x >= r.left - 2 && pt.x < r.right + 2 && pt.y >= r.top - 2 && pt.y < r.bottom + 2;
+                self.tray_miss = if inside { 0 } else { self.tray_miss + 1 };
+                if self.tray_miss >= 2 {
+                    self.set_tray_hover(false);
+                }
+            }
+        }
         if self.ticks % 4 == 0 {
             if let Some(d) = self.demo.as_mut() {
                 d.tick();
@@ -675,6 +874,14 @@ impl App {
                     e.seek_at = Instant::now();
                 }
             }
+            Msg::Queue(zone, res) => {
+                if self.queue_for.as_deref() == Some(zone.as_str()) {
+                    self.queue_result = Some(res);
+                    unsafe {
+                        let _ = PostMessageW(Some(self.ctrl), WM_APP_MENU, WPARAM(MENU_QUEUE), LPARAM(0));
+                    }
+                }
+            }
             Msg::Cover(key, img) => {
                 self.pending.remove(&key);
                 self.covers.insert(key.clone(), img);
@@ -702,6 +909,8 @@ impl App {
 
     fn add_tray(&self) {
         let mut nid = self.tray_data();
+        // Ohne NIF_SHOWTIP: statt des Standard-Tooltips meldet Windows Ein-/Austritt
+        // der Maus (NIN_POPUPOPEN/-CLOSE) – dann zeigen wir das Panel.
         nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
         nid.uCallbackMessage = WM_APP_TRAY;
         nid.hIcon = self.icon;
@@ -710,6 +919,8 @@ impl App {
             if !Shell_NotifyIconW(NIM_ADD, &nid).as_bool() {
                 log("Tray-Symbol konnte nicht angelegt werden");
             }
+            nid.Anonymous.uVersion = NOTIFYICON_VERSION_4;
+            let _ = Shell_NotifyIconW(NIM_SETVERSION, &nid);
         }
     }
 
@@ -741,6 +952,239 @@ impl App {
         };
         if !self.hotkey_ok {
             log(&format!("Tastenkürzel {} nicht verfügbar", self.cfg.hotkey));
+        }
+    }
+
+    fn set_tray_hover(&mut self, on: bool) {
+        if self.tray_hover == on {
+            return;
+        }
+        self.tray_hover = on;
+        self.tray_miss = 0;
+        if !on {
+            self.fast_hide = true;
+        }
+        self.update_visibility();
+        self.fast_hide = false;
+    }
+
+    // ------------------------------------------------ Maus auf dem Panel
+
+    fn hit_at(&self, lp: LPARAM) -> Hit {
+        let x = (lp.0 & 0xFFFF) as i16 as f32;
+        let y = ((lp.0 >> 16) & 0xFFFF) as i16 as f32;
+        let s = self.place.scale.max(0.1);
+        // Während der Gleitanimation ist das Fenster verschoben; der Inhalt nicht.
+        render::hit_test(x / s, y / s)
+    }
+
+    fn mouse_move(&mut self, lp: LPARAM) {
+        if !self.tracking {
+            let mut tme = TRACKMOUSEEVENT {
+                cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                dwFlags: TME_LEAVE,
+                hwndTrack: self.overlay,
+                dwHoverTime: 0,
+            };
+            unsafe {
+                let _ = TrackMouseEvent(&mut tme);
+            }
+            self.tracking = true;
+        }
+        let h = self.hit_at(lp);
+        if h != self.hover {
+            self.hover = h;
+            self.redraw();
+            self.update_visibility();
+        }
+    }
+
+    /// Nach dem Verlassen noch kurz stehen lassen, damit es nicht abrupt verschwindet
+    fn grace(&mut self) {
+        if self.cfg.mode == Mode::Toast {
+            let t = Instant::now() + Duration::from_millis(1500);
+            if self.toast_until.is_none_or(|u| u < t) {
+                self.toast_until = Some(t);
+            }
+        }
+    }
+
+    fn mouse_leave(&mut self) {
+        self.tracking = false;
+        if self.hover != Hit::None {
+            self.hover = Hit::None;
+            self.grace();
+            self.redraw();
+            self.update_visibility();
+        }
+    }
+
+    fn mouse_down(&mut self, lp: LPARAM) {
+        self.pressed = self.hit_at(lp);
+    }
+
+    fn mouse_up(&mut self, lp: LPARAM) {
+        let h = self.hit_at(lp);
+        let pressed = std::mem::take(&mut self.pressed);
+        if h != pressed {
+            return;
+        }
+        match h {
+            Hit::Card => {
+                if !bring_roon() {
+                    self.balloon("Roon nicht gefunden", "Roon läuft nicht und wurde nicht am Standardort gefunden.");
+                }
+            }
+            Hit::Queue => self.request_queue(),
+            Hit::Source => unsafe {
+                let _ = PostMessageW(Some(self.ctrl), WM_APP_MENU, WPARAM(MENU_SOURCE), LPARAM(0));
+            },
+            Hit::None => {}
+        }
+    }
+
+    fn request_queue(&mut self) {
+        let post = |a: &Self| unsafe {
+            let _ = PostMessageW(Some(a.ctrl), WM_APP_MENU, WPARAM(MENU_QUEUE), LPARAM(0));
+        };
+        if let Some(d) = &self.demo {
+            self.queue_for = Some(DEMO_ZONE_ID.into());
+            self.queue_result = Some(Ok(d.queue()));
+            post(self);
+            return;
+        }
+        match self.current.clone() {
+            Some(zone) => {
+                self.queue_for = Some(zone.clone());
+                let _ = self.req_tx.send(Req::Queue(zone));
+            }
+            None => {
+                self.queue_for = None;
+                self.queue_result = Some(Ok(Vec::new()));
+                post(self);
+            }
+        }
+    }
+
+    /// Menü an einem Panel-Button: (Menü, Befehle, Bildschirmpunkt, Ausrichtung)
+    fn build_panel_menu(&mut self, kind: usize) -> Option<(HMENU, Vec<PanelCmd>, POINT, TRACK_POPUP_MENU_FLAGS)> {
+        let mut cmds: Vec<PanelCmd> = Vec::new();
+        let menu = unsafe { CreatePopupMenu().ok()? };
+        let mut add = |text: &str, cmd: Option<PanelCmd>, checked: bool| {
+            let mut flags = MF_STRING | MENU_ITEM_FLAGS(MFT_RADIOCHECK.0);
+            if checked {
+                flags |= MF_CHECKED;
+            }
+            let id = match cmd {
+                Some(c) => {
+                    cmds.push(c);
+                    CMD_BASE + cmds.len() - 1
+                }
+                None => {
+                    if !checked {
+                        flags |= MF_GRAYED;
+                    }
+                    0
+                }
+            };
+            let t = wide(text);
+            unsafe {
+                let _ = AppendMenuW(menu, flags, id, PCWSTR(t.as_ptr()));
+            }
+        };
+        let hit = if kind == MENU_QUEUE {
+            let res = self.queue_result.take()?;
+            let zone = self.queue_for.clone().unwrap_or_default();
+            let demo = zone == DEMO_ZONE_ID;
+            match res {
+                Ok(items) if items.is_empty() => add("Die Wiedergabeliste ist leer", None, false),
+                Ok(items) => {
+                    const MAX: usize = 30;
+                    for (i, it) in items.iter().take(MAX).enumerate() {
+                        let mut label = menu_text(&shorten(&it.title, 48));
+                        if !it.artist.is_empty() {
+                            label += &format!(" – {}", menu_text(&shorten(&it.artist, 32)));
+                        }
+                        if let Some(l) = it.length {
+                            label += &format!("\t{}", fmt_time(l));
+                        }
+                        // Der erste Eintrag ist der laufende Titel
+                        let cmd = if i == 0 {
+                            None
+                        } else if demo {
+                            Some(PanelCmd::DemoJump(it.id))
+                        } else {
+                            Some(PanelCmd::Play(zone.clone(), it.id))
+                        };
+                        add(&label, cmd, i == 0);
+                    }
+                    if items.len() > MAX {
+                        add(&format!("… und {} weitere", items.len() - MAX), None, false);
+                    }
+                }
+                Err(_) => add("Wiedergabeliste nicht verfügbar", None, false),
+            }
+            Hit::Queue
+        } else {
+            add("Automatisch (spielende Zone)", Some(PanelCmd::Zone(None)), self.cfg.zone.is_none());
+            for e in self.zones.iter().filter(|e| e.z.id != DEMO_ZONE_ID) {
+                let mut label = menu_text(&e.z.name);
+                if let Some(t) = &e.z.track {
+                    let sym = match e.z.state {
+                        PlayState::Playing => "▶ ",
+                        PlayState::Paused => "❚❚ ",
+                        _ => "",
+                    };
+                    label += &format!("\t{sym}{}", menu_text(&shorten(&t.title, 36)));
+                }
+                let checked = self.cfg.zone.as_deref() == Some(e.z.name.as_str());
+                add(&label, Some(PanelCmd::Zone(Some(e.z.name.clone()))), checked);
+            }
+            if self.zones.iter().all(|e| e.z.id == DEMO_ZONE_ID) {
+                add("Keine Wiedergabegeräte gefunden", None, false);
+            }
+            if self.demo.is_some() {
+                add("(Demo-Modus aktiv – zeigt die Demo-Zone)", None, false);
+            }
+            Hit::Source
+        };
+        // Neben dem Button aufklappen, Richtung abhängig von der Panel-Position
+        let (bx, by, _bw, bh) = render::button_rect(hit)?;
+        let s = self.place.scale;
+        let v = self.anim.value.clamp(0.0, 1.0);
+        let e = v * v * (3.0 - 2.0 * v);
+        let dy = (self.place.vdir as f32 * (1.0 - e) * SLIDE * s).round() as i32;
+        let x = self.place.x + (bx * s).round() as i32 - (4.0 * s) as i32;
+        let (y, valign) = if self.place.vdir == 1 {
+            (self.place.y + dy + ((by + bh) * s).round() as i32, TPM_BOTTOMALIGN)
+        } else {
+            (self.place.y + dy + (by * s).round() as i32, TPM_TOPALIGN)
+        };
+        Some((menu, cmds, POINT { x, y }, TPM_RIGHTALIGN | valign))
+    }
+
+    fn exec_panel(&mut self, cmd: PanelCmd) {
+        match cmd {
+            PanelCmd::Play(zone, id) => {
+                let _ = self.req_tx.send(Req::PlayFromHere(zone, id));
+            }
+            PanelCmd::DemoJump(id) => {
+                if let Some(d) = self.demo.as_mut() {
+                    d.jump(id);
+                    let z = d.zone();
+                    self.upsert(z);
+                }
+                self.refresh();
+            }
+            PanelCmd::Zone(z) => {
+                self.cfg.zone = z;
+                self.shown_key = None;
+                self.save_cfg();
+                self.refresh();
+                if self.anim.value > 0.0 {
+                    self.redraw();
+                }
+            }
         }
     }
 
@@ -917,11 +1361,69 @@ impl App {
 
 unsafe extern "system" fn overlay_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
-        WM_NCHITTEST => LRESULT(HTTRANSPARENT as isize),
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
         WM_DPICHANGED => LRESULT(0),
+        WM_MOUSEMOVE => {
+            with_app(|a| a.mouse_move(lp));
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE_ => {
+            with_app(|a| a.mouse_leave());
+            LRESULT(0)
+        }
+        WM_LBUTTONDOWN => {
+            with_app(|a| a.mouse_down(lp));
+            LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            with_app(|a| a.mouse_up(lp));
+            LRESULT(0)
+        }
+        WM_SETCURSOR => {
+            let over = with_app(|a| a.hover != Hit::None).unwrap_or(false);
+            if over {
+                unsafe {
+                    if let Ok(c) = LoadCursorW(None, IDC_HAND) {
+                        SetCursor(Some(c));
+                    }
+                }
+                LRESULT(1)
+            } else {
+                unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+            }
+        }
         _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
     }
+}
+
+fn show_panel_menu(hwnd: HWND, kind: usize) {
+    let built = with_app(|a| {
+        let r = a.build_panel_menu(kind);
+        if r.is_some() {
+            a.menu_open = true;
+            a.update_visibility();
+        }
+        r
+    })
+    .flatten();
+    let Some((menu, cmds, pt, flags)) = built else { return };
+    let id = unsafe {
+        let _ = SetForegroundWindow(hwnd);
+        let r = TrackPopupMenu(menu, flags | TPM_RETURNCMD | TPM_NONOTIFY | TPM_LEFTBUTTON, pt.x, pt.y, None, hwnd, None);
+        let _ = PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0));
+        let _ = DestroyMenu(menu);
+        r.0 as usize
+    };
+    with_app(|a| {
+        a.menu_open = false;
+        a.grace();
+        if id >= CMD_BASE {
+            if let Some(cmd) = cmds.get(id - CMD_BASE).cloned() {
+                a.exec_panel(cmd);
+            }
+        }
+        a.update_visibility();
+    });
 }
 
 static TASKBAR_CREATED: OnceLock<u32> = OnceLock::new();
@@ -953,13 +1455,27 @@ unsafe extern "system" fn ctrl_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         })
         .is_some(),
         WM_APP_TRAY => {
-            match lp.0 as u32 {
-                WM_RBUTTONUP | WM_CONTEXTMENU => show_menu(hwnd),
-                WM_LBUTTONUP => {
+            // NOTIFYICON_VERSION_4: Ereignis im unteren Wort von lParam
+            match (lp.0 as u32) & 0xFFFF {
+                WM_CONTEXTMENU => {
+                    with_app(|a| a.set_tray_hover(false));
+                    show_menu(hwnd);
+                }
+                NIN_SELECT | NIN_KEYSELECT_ => {
                     with_app(|a| a.toggle_now());
+                }
+                NIN_POPUPOPEN => {
+                    with_app(|a| a.set_tray_hover(true));
+                }
+                NIN_POPUPCLOSE => {
+                    with_app(|a| a.set_tray_hover(false));
                 }
                 _ => {}
             }
+            true
+        }
+        WM_APP_MENU => {
+            show_panel_menu(hwnd, wp.0);
             true
         }
         WM_HOTKEY => with_app(|a| a.toggle_now()).is_some(),
@@ -969,6 +1485,9 @@ unsafe extern "system" fn ctrl_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             _ => false,
         },
         WM_DISPLAYCHANGE | WM_SETTINGCHANGE | WM_DPICHANGED => {
+            if msg == WM_SETTINGCHANGE {
+                flush_menu_themes(); // z. B. Wechsel hell/dunkel
+            }
             with_app(|a| {
                 if a.anim.value > 0.0 {
                     a.redraw();
@@ -1066,7 +1585,7 @@ pub fn run() {
             return fatal("Fenster konnte nicht erstellt werden.");
         };
         let Ok(overlay) = CreateWindowExW(
-            WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
             w!("RoonNowPlayingOverlay"),
             w!("Roon Now Playing"),
             WS_POPUP,
@@ -1096,13 +1615,13 @@ pub fn run() {
         }
 
         let (tx, rx): (Sender<Msg>, Receiver<Msg>) = channel();
-        let (cover_tx, cover_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+        let (req_tx, req_rx) = tokio::sync::mpsc::unbounded_channel::<Req>();
         let h = ctrl.0 as isize;
         let notify: roon::Notify = Arc::new(move |m: Msg| {
             let _ = tx.send(m);
             let _ = PostMessageW(Some(HWND(h as *mut c_void)), WM_APP_ROON, WPARAM(0), LPARAM(0));
         });
-        roon::spawn(notify, cover_rx, dir.join("roon-pairing.json"));
+        roon::spawn(notify, req_rx, dir.join("roon-pairing.json"));
 
         let mut app = App {
             ctrl,
@@ -1112,7 +1631,7 @@ pub fn run() {
             cfg_path,
             dir,
             rx,
-            cover_tx,
+            req_tx,
             zones: Vec::new(),
             current: None,
             shown_key: None,
@@ -1129,7 +1648,17 @@ pub fn run() {
             demo: None,
             ticks: 0,
             hotkey_ok: false,
+            hover: Hit::None,
+            pressed: Hit::None,
+            tracking: false,
+            tray_hover: false,
+            tray_miss: 0,
+            fast_hide: false,
+            menu_open: false,
+            queue_for: None,
+            queue_result: None,
         };
+        enable_dark_menus(ctrl);
         app.add_tray();
         app.register_hotkey();
         if !existed {

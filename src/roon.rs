@@ -1,6 +1,6 @@
 //! Hintergrund-Thread: Verbindung zum Roon Core, Zonen-Abo und Cover-Abruf.
 use roon_api::{Core, FileStateStore, ImageOptions, RoonClientBuilder, RoonEvent, ZoneEvent};
-use roon_nowplaying::model::{Msg, PlayState, Track, ZoneInfo};
+use roon_nowplaying::model::{Msg, PlayState, QueueEntry, Req, Track, ZoneInfo};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -10,7 +10,7 @@ use tokio::sync::mpsc::UnboundedReceiver;
 
 pub type Notify = Arc<dyn Fn(Msg) + Send + Sync>;
 
-pub fn spawn(notify: Notify, cover_rx: UnboundedReceiver<String>, state_path: PathBuf) {
+pub fn spawn(notify: Notify, req_rx: UnboundedReceiver<Req>, state_path: PathBuf) {
     std::thread::spawn(move || {
         let rt = match tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -23,7 +23,7 @@ pub fn spawn(notify: Notify, cover_rx: UnboundedReceiver<String>, state_path: Pa
                 return;
             }
         };
-        rt.block_on(run(notify, cover_rx, state_path));
+        rt.block_on(run(notify, req_rx, state_path));
     });
 }
 
@@ -53,7 +53,18 @@ fn convert(z: &roon_api::Zone) -> ZoneInfo {
     ZoneInfo { id: z.zone_id.clone(), name: z.display_name.clone(), state, track, seek }
 }
 
-async fn run(notify: Notify, mut cover_rx: UnboundedReceiver<String>, state_path: PathBuf) {
+fn convert_queue_item(q: &roon_api::QueueItem) -> QueueEntry {
+    let (title, artist) = match &q.three_line {
+        Some(t) => (t.line1.clone(), t.line2.clone().unwrap_or_default()),
+        None => match &q.two_line {
+            Some(t) => (t.line1.clone(), t.line2.clone().unwrap_or_default()),
+            None => (q.one_line.line1.clone(), String::new()),
+        },
+    };
+    QueueEntry { id: q.queue_item_id, title, artist, length: q.length }
+}
+
+async fn run(notify: Notify, mut req_rx: UnboundedReceiver<Req>, state_path: PathBuf) {
     crate::app::log(&format!("Roon-Zustand: {}", state_path.display()));
     let client = match RoonClientBuilder::new(
         "local.roon.nowplaying.overlay",
@@ -76,23 +87,52 @@ async fn run(notify: Notify, mut cover_rx: UnboundedReceiver<String>, state_path
     let core: Arc<Mutex<Option<Core>>> = Arc::new(Mutex::new(None));
     let disc_port = Arc::new(AtomicU16::new(0));
 
-    // Cover-Abruf
+    // Anfragen der Oberfläche (Cover, Wiedergabeliste, Abspielen)
     {
         let core = core.clone();
         let cover_port = disc_port.clone();
         let notify = notify.clone();
         tokio::spawn(async move {
-            while let Some(key) = cover_rx.recv().await {
+            while let Some(req) = req_rx.recv().await {
                 let c = core.lock().ok().and_then(|g| g.clone());
+                let notify = notify.clone();
                 let fallback = cover_port.load(Ordering::SeqCst);
-                let img = match c {
-                    Some(c) => fetch_cover(&c, &key, fallback).await,
-                    None => None,
-                };
-                if img.is_none() {
-                    crate::app::log(&format!("Cover nicht geladen: {key}"));
-                }
-                notify(Msg::Cover(key, img));
+                tokio::spawn(async move {
+                    match req {
+                        Req::Cover(key) => {
+                            let img = match c {
+                                Some(c) => fetch_cover(&c, &key, fallback).await,
+                                None => None,
+                            };
+                            if img.is_none() {
+                                crate::app::log(&format!("Cover nicht geladen: {key}"));
+                            }
+                            notify(Msg::Cover(key, img));
+                        }
+                        Req::Queue(zone) => {
+                            let res = match c {
+                                Some(c) => c
+                                    .transport()
+                                    .get_queue(&zone, 50)
+                                    .await
+                                    .map(|items| items.iter().map(convert_queue_item).collect())
+                                    .map_err(|e| e.to_string()),
+                                None => Err("nicht mit Roon verbunden".into()),
+                            };
+                            if let Err(e) = &res {
+                                crate::app::log(&format!("Wiedergabeliste: {e}"));
+                            }
+                            notify(Msg::Queue(zone, res));
+                        }
+                        Req::PlayFromHere(zone, id) => {
+                            if let Some(c) = c {
+                                if let Err(e) = c.transport().play_from_here(&zone, id).await {
+                                    crate::app::log(&format!("play_from_here: {e}"));
+                                }
+                            }
+                        }
+                    }
+                });
             }
         });
     }

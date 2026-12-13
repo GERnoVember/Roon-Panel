@@ -8,18 +8,24 @@ use tiny_skia::{
 };
 
 /// Fenstergröße in logischen Pixeln (die Karte plus Platz für den Schatten).
-pub const WIN_W: f32 = 420.0;
-pub const WIN_H: f32 = 140.0;
+pub const WIN_W: f32 = 460.0;
+pub const WIN_H: f32 = 144.0;
 pub const CARD_X: f32 = 20.0;
 pub const CARD_Y: f32 = 20.0;
-pub const CARD_W: f32 = 380.0;
-pub const CARD_H: f32 = 100.0;
+pub const CARD_W: f32 = 420.0;
+pub const CARD_H: f32 = 104.0;
 /// Wie weit die Karte beim Ein-/Ausblenden gleitet (logische Pixel).
 pub const SLIDE: f32 = 12.0;
 
 const COVER: f32 = 84.0;
-const PAD: f32 = 8.0;
+const PAD: f32 = 10.0;
 const GAP: f32 = 14.0;
+const BTN: f32 = 28.0;
+const BTN_X: f32 = CARD_X + CARD_W - 12.0 - BTN;
+const BTN_QUEUE_Y: f32 = CARD_Y + CARD_H / 2.0 - BTN - 4.0;
+const BTN_SOURCE_Y: f32 = CARD_Y + CARD_H / 2.0 + 4.0;
+const TEXT_X: f32 = CARD_X + PAD + COVER + GAP;
+const TEXT_R: f32 = BTN_X - 10.0;
 
 // ---------------------------------------------------------------- Schriften
 
@@ -288,16 +294,53 @@ fn box_blur(a: &mut [u8], w: usize, h: usize, r: usize) {
 
 // ---------------------------------------------------------------- Karte
 
+/// Bereich unter dem Mauszeiger
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Hit {
+    #[default]
+    None,
+    Card,
+    Queue,
+    Source,
+}
+
+/// Trefferprüfung in logischen Koordinaten (relativ zur Fensterecke).
+pub fn hit_test(x: f32, y: f32) -> Hit {
+    let inside = |rx: f32, ry: f32, w: f32, h: f32| x >= rx && x < rx + w && y >= ry && y < ry + h;
+    if !inside(CARD_X, CARD_Y, CARD_W, CARD_H) {
+        return Hit::None;
+    }
+    if inside(BTN_X - 3.0, BTN_QUEUE_Y - 3.0, BTN + 6.0, BTN + 6.0) {
+        return Hit::Queue;
+    }
+    if inside(BTN_X - 3.0, BTN_SOURCE_Y - 3.0, BTN + 6.0, BTN + 6.0) {
+        return Hit::Source;
+    }
+    Hit::Card
+}
+
+/// Bildschirmrechteck eines Buttons in logischen Koordinaten (x, y, w, h).
+pub fn button_rect(h: Hit) -> Option<(f32, f32, f32, f32)> {
+    match h {
+        Hit::Queue => Some((BTN_X, BTN_QUEUE_Y, BTN, BTN)),
+        Hit::Source => Some((BTN_X, BTN_SOURCE_Y, BTN, BTN)),
+        _ => None,
+    }
+}
+
 pub struct View<'a> {
     pub title: &'a str,
     pub artist: &'a str,
     pub album: &'a str,
     /// (Bildschlüssel, Bild)
     pub cover: Option<(&'a str, &'a image::RgbaImage)>,
-    /// 0..1, None = keine Länge bekannt (Radio)
-    pub progress: Option<f32>,
+    /// Position im Titel in Sekunden
+    pub elapsed: Option<f64>,
+    /// Titellänge in Sekunden (None bei Radio)
+    pub length: Option<f64>,
     pub paused: bool,
     pub show_progress: bool,
+    pub hover: Hit,
 }
 
 pub struct Renderer {
@@ -308,6 +351,46 @@ pub struct Renderer {
 
 pub fn size_for(scale: f32) -> (u32, u32) {
     ((WIN_W * scale).round() as u32, (WIN_H * scale).round() as u32)
+}
+
+fn fill(pm: &mut Pixmap, path: &SkPath, p: &Paint) {
+    pm.fill_path(path, p, FillRule::Winding, Transform::identity(), None);
+}
+
+/// Wiedergabeliste: drei Linien und ein kleines Play-Dreieck
+fn icon_queue(pm: &mut Pixmap, cx: f32, cy: f32, s: f32, a: u8) {
+    let p = paint(242, 242, 244, a);
+    let lw = 1.8 * s;
+    for (i, w) in [(0, 13.0), (1, 13.0), (2, 8.0)] {
+        let y = cy + (i as f32 - 1.0) * 5.0 * s - lw / 2.0;
+        fill(pm, &rrect(cx - 8.0 * s, y, w * s, lw, lw / 2.0), &p);
+    }
+    let mut pb = PathBuilder::new();
+    pb.move_to(cx + 2.5 * s, cy + 2.5 * s);
+    pb.line_to(cx + 8.5 * s, cy + 5.5 * s);
+    pb.line_to(cx + 2.5 * s, cy + 8.5 * s);
+    pb.close();
+    if let Some(t) = pb.finish() {
+        fill(pm, &t, &p);
+    }
+}
+
+/// Wiedergabegerät: Lautsprecher
+fn icon_source(pm: &mut Pixmap, cx: f32, cy: f32, s: f32, a: u8) {
+    let p = paint(242, 242, 244, a);
+    let stroke = Stroke { width: 1.6 * s, ..Stroke::default() };
+    let body = rrect(cx - 5.5 * s, cy - 8.0 * s, 11.0 * s, 16.0 * s, 2.0 * s);
+    pm.stroke_path(&body, &p, &stroke, Transform::identity(), None);
+    let mut pb = PathBuilder::new();
+    pb.push_circle(cx, cy - 4.0 * s, 1.3 * s);
+    if let Some(c) = pb.finish() {
+        fill(pm, &c, &p);
+    }
+    let mut pb = PathBuilder::new();
+    pb.push_circle(cx, cy + 2.5 * s, 2.8 * s);
+    if let Some(c) = pb.finish() {
+        pm.stroke_path(&c, &p, &Stroke { width: 1.4 * s, ..Stroke::default() }, Transform::identity(), None);
+    }
 }
 
 impl Renderer {
@@ -327,12 +410,10 @@ impl Renderer {
 
         // Schatten: Karte als Maske, weichgezeichnet, leicht nach unten versetzt
         let mut mask = Pixmap::new(w, h).expect("Pixmap");
-        mask.fill_path(
+        fill(
+            &mut mask,
             &rrect(CARD_X * s, (CARD_Y + 5.0) * s, CARD_W * s, CARD_H * s, 14.0 * s),
             &paint(0, 0, 0, 255),
-            FillRule::Winding,
-            Transform::identity(),
-            None,
         );
         let mut alpha: Vec<u8> = mask.pixels().iter().map(|p| p.alpha()).collect();
         let r = (5.0 * s).round().max(1.0) as usize;
@@ -343,19 +424,8 @@ impl Renderer {
             let a = (a as f32 * 0.55) as u8;
             *px = PremultipliedColorU8::from_rgba(0, 0, 0, a).expect("gültig");
         }
-
         let card = rrect(CARD_X * s, CARD_Y * s, CARD_W * s, CARD_H * s, 14.0 * s);
-        pm.fill_path(&card, &paint(22, 22, 26, 238), FillRule::Winding, Transform::identity(), None);
-        let half = 0.5 * s;
-        let border = rrect(
-            CARD_X * s + half,
-            CARD_Y * s + half,
-            CARD_W * s - 2.0 * half,
-            CARD_H * s - 2.0 * half,
-            14.0 * s - half,
-        );
-        let stroke = Stroke { width: s.max(1.0), ..Stroke::default() };
-        pm.stroke_path(&border, &paint(255, 255, 255, 28), &stroke, Transform::identity(), None);
+        fill(&mut pm, &card, &paint(22, 22, 26, 240));
 
         self.base = Some((key, pm.clone()));
         pm
@@ -382,6 +452,19 @@ impl Renderer {
     pub fn render(&mut self, v: &View, s: f32) -> Pixmap {
         let mut pm = self.base(s);
 
+        // Rand, beim Überfahren heller
+        let half = 0.5 * s;
+        let border = rrect(
+            CARD_X * s + half,
+            CARD_Y * s + half,
+            CARD_W * s - 2.0 * half,
+            CARD_H * s - 2.0 * half,
+            14.0 * s - half,
+        );
+        let ba = if v.hover == Hit::None { 28 } else { 70 };
+        let stroke = Stroke { width: s.max(1.0), ..Stroke::default() };
+        pm.stroke_path(&border, &paint(255, 255, 255, ba), &stroke, Transform::identity(), None);
+
         // Cover
         let cx = ((CARD_X + PAD) * s).round();
         let cy = ((CARD_Y + PAD) * s).round();
@@ -400,18 +483,19 @@ impl Renderer {
                 let mut p = Paint::default();
                 p.shader = pat;
                 p.anti_alias = true;
-                pm.fill_path(&cpath, &p, FillRule::Winding, Transform::identity(), None);
+                fill(&mut pm, &cpath, &p);
             }
             None => {
-                pm.fill_path(&cpath, &paint(51, 51, 58, 255), FillRule::Winding, Transform::identity(), None);
+                fill(&mut pm, &cpath, &paint(51, 51, 58, 255));
                 // Notensymbol als Form
                 let u = csize / 84.0;
                 let (ox, oy) = (cx + 31.0 * u, cy + 22.0 * u);
                 let note = paint(255, 255, 255, 80);
                 let mut pb = PathBuilder::new();
                 pb.push_oval(tiny_skia::Rect::from_xywh(ox, oy + 30.0 * u, 14.0 * u, 11.0 * u).unwrap());
-                let head = pb.finish().unwrap();
-                pm.fill_path(&head, &note, FillRule::Winding, Transform::identity(), None);
+                if let Some(head) = pb.finish() {
+                    fill(&mut pm, &head, &note);
+                }
                 if let Some(r) = tiny_skia::Rect::from_xywh(ox + 11.0 * u, oy, 3.0 * u, 36.0 * u) {
                     pm.fill_rect(r, &note, Transform::identity(), None);
                 }
@@ -421,47 +505,86 @@ impl Renderer {
                 pb.cubic_to(ox + 23.0 * u, oy + 13.0 * u, ox + 18.0 * u, oy + 11.0 * u, ox + 14.0 * u, oy + 10.0 * u);
                 pb.close();
                 if let Some(flag) = pb.finish() {
-                    pm.fill_path(&flag, &note, FillRule::Winding, Transform::identity(), None);
+                    fill(&mut pm, &flag, &note);
                 }
             }
         }
 
+        // Buttons
+        for h in [Hit::Queue, Hit::Source] {
+            let (bx, by, bw, bh) = button_rect(h).unwrap();
+            let hovered = v.hover == h;
+            if hovered {
+                fill(&mut pm, &rrect(bx * s, by * s, bw * s, bh * s, 7.0 * s), &paint(255, 255, 255, 32));
+            }
+            let a = if hovered { 255 } else { 150 };
+            let (icx, icy) = ((bx + bw / 2.0) * s, (by + bh / 2.0) * s);
+            match h {
+                Hit::Queue => icon_queue(&mut pm, icx, icy, s, a),
+                _ => icon_source(&mut pm, icx, icy, s, a),
+            }
+        }
+
         // Text
-        let tx = (CARD_X + PAD + COVER + GAP) * s;
-        let maxw = (CARD_X + CARD_W - GAP) * s - tx;
-        let has_bar = v.show_progress && v.progress.is_some();
-        let off = if has_bar { 0.0 } else { 5.0 };
-        let base_title = (52.0 + off) * s;
+        let tx = TEXT_X * s;
+        let maxw = (TEXT_R - TEXT_X) * s;
+        let has_row = v.show_progress && (v.length.is_some() || v.elapsed.is_some());
+        let off = if has_row { 0.0 } else { 8.0 };
+        let base_title = (50.0 + off) * s;
         let (mut title_x, mut title_w) = (tx, maxw);
         if v.paused {
             let bar_h = 10.0 * s;
             let top = base_title - 11.0 * s;
             for i in 0..2 {
-                let r = tiny_skia::Rect::from_xywh(tx + i as f32 * 5.0 * s, top, 3.0 * s, bar_h);
-                if let Some(r) = r {
+                if let Some(r) = tiny_skia::Rect::from_xywh(tx + i as f32 * 5.0 * s, top, 3.0 * s, bar_h) {
                     pm.fill_rect(r, &paint(242, 242, 244, 150), Transform::identity(), None);
                 }
             }
             title_x += 14.0 * s;
             title_w -= 14.0 * s;
         }
+        let fg = [242, 242, 244];
         if let Some(f) = &self.fonts {
-            let fg = [242, 242, 244];
             f.draw(&mut pm, v.title, 1, 15.0 * s, title_x, base_title, title_w, fg, 1.0);
-            f.draw(&mut pm, v.artist, 0, 13.0 * s, tx, (71.0 + off) * s, maxw, fg, 0.85);
-            f.draw(&mut pm, v.album, 0, 12.0 * s, tx, (88.0 + off) * s, maxw, fg, 0.55);
+            f.draw(&mut pm, v.artist, 0, 13.0 * s, tx, (69.0 + off) * s, maxw, fg, 0.85);
+            f.draw(&mut pm, v.album, 0, 12.0 * s, tx, (86.0 + off) * s, maxw, fg, 0.55);
         }
 
-        // Fortschrittsbalken
-        if has_bar {
-            let frac = v.progress.unwrap_or(0.0).clamp(0.0, 1.0);
-            let y = 98.0 * s;
-            let h = (3.0 * s).max(2.0);
-            pm.fill_path(&rrect(tx, y, maxw, h, h / 2.0), &paint(255, 255, 255, 38), FillRule::Winding, Transform::identity(), None);
-            let fw = maxw * frac;
-            if fw >= h {
-                let a = if v.paused { 130 } else { 255 };
-                pm.fill_path(&rrect(tx, y, fw, h, h / 2.0), &paint(242, 242, 244, a), FillRule::Winding, Transform::identity(), None);
+        // Zeitzeile: Position | Balken | Länge
+        if has_row {
+            let tpx = 11.0 * s;
+            let base = 112.0 * s;
+            let elapsed = v.elapsed.unwrap_or(0.0).max(0.0);
+            let el_txt = crate::model::fmt_time(match v.length {
+                Some(l) => elapsed.min(l),
+                None => elapsed,
+            });
+            let len_txt = v.length.map(crate::model::fmt_time);
+            // Platz nach der breitesten Ziffernfolge reservieren, damit der Balken nicht springt
+            let pattern = |t: &str| t.chars().map(|c| if c.is_ascii_digit() { '0' } else { c }).collect::<String>();
+            let width_of = |t: &str| self.fonts.as_ref().map(|f| f.measure(&pattern(t), 0, tpx)).unwrap_or(0.0);
+            let reserve = width_of(len_txt.as_deref().unwrap_or(&el_txt)).max(width_of(&el_txt));
+            if let Some(f) = &self.fonts {
+                f.draw(&mut pm, &el_txt, 0, tpx, tx, base, f32::MAX, fg, 0.6);
+                if let Some(l) = &len_txt {
+                    let w = f.measure(l, 0, tpx);
+                    f.draw(&mut pm, l, 0, tpx, tx + maxw - w, base, f32::MAX, fg, 0.6);
+                }
+            }
+            if let Some(len) = v.length.filter(|l| *l > 0.0) {
+                let gap = 8.0 * s;
+                let bx = tx + reserve + gap;
+                let bw = maxw - 2.0 * (reserve + gap);
+                let h = (3.0 * s).max(2.0);
+                let y = base - 4.0 * s - h / 2.0;
+                if bw > 10.0 {
+                    fill(&mut pm, &rrect(bx, y, bw, h, h / 2.0), &paint(255, 255, 255, 38));
+                    let fw = bw * (elapsed / len).clamp(0.0, 1.0) as f32;
+                    if fw >= h {
+                        let a = if v.paused { 130 } else { 255 };
+                        fill(&mut pm, &rrect(bx, y, fw, h, h / 2.0), &paint(242, 242, 244, a));
+                    }
+                }
             }
         }
         let _ = Color::TRANSPARENT;

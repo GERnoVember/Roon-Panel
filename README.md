@@ -5,7 +5,12 @@ Es zeigt Cover, Titel, Interpret, Album und Fortschritt in einer dezenten Karte 
 Bildschirmposition. Es blendet sich entweder nur bei einem neuen Titel ein oder bleibt dauerhaft stehen.
 
 - Eine einzelne EXE (ca. 2 MB), ohne Installation und ohne Runtime
-- Klickdurchlässig, nimmt keinen Fokus, erscheint nicht in Taskleiste oder Alt+Tab
+- Klick aufs Panel holt Roon in den Vordergrund (oder startet es)
+- Button **Wiedergabeliste**: zeigt die nächsten Titel, ein Klick spielt ab diesem Titel
+- Button **Wiedergabegerät**: wählt, von welcher Zone das Panel die Infos zeigt
+- Position im Titel und Titellänge am Fortschrittsbalken
+- Erscheint auch, solange die Maus über dem Tray-Symbol schwebt
+- Nimmt keinen Fokus, erscheint nicht in Taskleiste oder Alt+Tab; Menüs folgen dem dunklen Windows-Design
 - Scharf bei jeder Windows-Skalierung (Per-Monitor-DPI)
 - Bedienung über das Tray-Symbol, Einstellungen werden gespeichert
 
@@ -22,6 +27,13 @@ Bildschirmposition. Es blendet sich entweder nur bei einem neuen Titel ein oder 
    - **Rechtsklick:** Menü mit Modus, Position (6 Positionen + Mitte), Monitor, Zone, Einblenddauer,
      Größe, Abstand zum Rand, Fortschrittsbalken, Autostart, Demo-Modus
    - **Linksklick** oder **Strg+Alt+N:** Overlay sofort ein- oder ausblenden
+   - **Maus über dem Symbol:** Panel wird angezeigt, solange die Maus dort bleibt
+4. Auf dem Panel:
+   - **Klick auf die Karte:** Roon in den Vordergrund holen bzw. starten
+     (gesucht wird `Roon.exe` unter `%LOCALAPPDATA%\Roon\Application`)
+   - **Listen-Button:** Wiedergabeliste; Klick auf einen Titel spielt ab dort
+   - **Lautsprecher-Button:** Wiedergabegerät (Zone) wählen, dessen Infos das Panel zeigt
+   - Solange die Maus über dem Panel ist, bleibt es sichtbar
 
 Einstellungen, Roon-Kopplung und `log.txt` liegen in `%APPDATA%\RoonNowPlayingOverlay`.
 Liegt eine `config.json` neben der EXE, wird stattdessen dieser Ordner benutzt (portabler Betrieb).
@@ -53,6 +65,8 @@ Liegt eine `config.json` neben der EXE, wird stattdessen dieser Ordner benutzt (
 | `examples/render_test.rs` | Rendert Beispielkarten als PNG (zum Testen unter Linux) |
 
 Die Roon-Anbindung nutzt die Crates [`roon-api`](https://crates.io/crates/roon-api) und `roon-sood`.
+`vendor/roon-api` ist eine lokale Kopie von roon-api 0.5.3 (MIT/Apache-2.0), ergänzt um
+`Transport::get_queue` und `Transport::play_from_here`; eingebunden über `[patch.crates-io]`.
 
 ## Bauen
 

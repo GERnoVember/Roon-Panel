@@ -1,5 +1,5 @@
 //! Demo-Modus ohne Roon: eine Fake-Zone, die alle 20 Sekunden den Titel wechselt.
-use crate::model::{PlayState, Track, ZoneInfo};
+use crate::model::{PlayState, QueueEntry, Track, ZoneInfo};
 
 pub const DEMO_ZONE_ID: &str = "demo-zone";
 const LEN: f64 = 20.0;
@@ -45,6 +45,23 @@ impl Demo {
             }),
             seek: Some(self.seek),
         }
+    }
+
+    /// Wiedergabeliste ab dem aktuellen Titel.
+    pub fn queue(&self) -> Vec<QueueEntry> {
+        (0..TRACKS.len())
+            .map(|k| {
+                let n = self.i + k;
+                let (t, a, ..) = TRACKS[n % TRACKS.len()];
+                QueueEntry { id: n as u64, title: t.into(), artist: a.into(), length: Some(LEN) }
+            })
+            .collect()
+    }
+
+    /// Springt zu einem Eintrag der Wiedergabeliste.
+    pub fn jump(&mut self, id: u64) {
+        self.i = id as usize;
+        self.seek = 0.0;
     }
 
     /// Eine Sekunde weiter. Liefert `true`, wenn ein neuer Titel beginnt.
