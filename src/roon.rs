@@ -1,0 +1,282 @@
+//! Hintergrund-Thread: Verbindung zum Roon Core, Zonen-Abo und Cover-Abruf.
+use roon_api::{Core, FileStateStore, ImageOptions, RoonClientBuilder, RoonEvent, ZoneEvent};
+use roon_nowplaying::model::{Msg, PlayState, Track, ZoneInfo};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::sync::mpsc::UnboundedReceiver;
+
+pub type Notify = Arc<dyn Fn(Msg) + Send + Sync>;
+
+pub fn spawn(notify: Notify, cover_rx: UnboundedReceiver<String>, state_path: PathBuf) {
+    std::thread::spawn(move || {
+        let rt = match tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+        {
+            Ok(rt) => rt,
+            Err(e) => {
+                notify(Msg::Status(format!("Interner Fehler: {e}")));
+                return;
+            }
+        };
+        rt.block_on(run(notify, cover_rx, state_path));
+    });
+}
+
+fn convert(z: &roon_api::Zone) -> ZoneInfo {
+    let state = match z.state {
+        roon_api::PlayState::Playing => PlayState::Playing,
+        roon_api::PlayState::Paused => PlayState::Paused,
+        roon_api::PlayState::Loading => PlayState::Loading,
+        roon_api::PlayState::Stopped => PlayState::Stopped,
+    };
+    let track = z.now_playing.as_ref().map(|np| {
+        let (title, artist, album) = match &np.three_line {
+            Some(t) => (
+                t.line1.clone(),
+                t.line2.clone().unwrap_or_default(),
+                t.line3.clone().unwrap_or_default(),
+            ),
+            None => (np.one_line.line1.clone(), String::new(), String::new()),
+        };
+        Track { title, artist, album, image_key: np.image_key.clone(), length: np.length }
+    });
+    let seek = z
+        .now_playing
+        .as_ref()
+        .and_then(|np| np.seek_position)
+        .or(z.seek_position);
+    ZoneInfo { id: z.zone_id.clone(), name: z.display_name.clone(), state, track, seek }
+}
+
+async fn run(notify: Notify, mut cover_rx: UnboundedReceiver<String>, state_path: PathBuf) {
+    crate::app::log(&format!("Roon-Zustand: {}", state_path.display()));
+    let client = match RoonClientBuilder::new(
+        "local.roon.nowplaying.overlay",
+        "Now Playing Overlay",
+        env!("CARGO_PKG_VERSION"),
+        "privat",
+        "nobody@example.invalid",
+    )
+    .token_store(FileStateStore::new(state_path))
+    .require_transport()
+    .build()
+    {
+        Ok(c) => c,
+        Err(e) => {
+            notify(Msg::Status(format!("Fehler: {e}")));
+            return;
+        }
+    };
+    let mut events = client.events();
+    let core: Arc<Mutex<Option<Core>>> = Arc::new(Mutex::new(None));
+    let disc_port = Arc::new(AtomicU16::new(0));
+
+    // Cover-Abruf
+    {
+        let core = core.clone();
+        let cover_port = disc_port.clone();
+        let notify = notify.clone();
+        tokio::spawn(async move {
+            while let Some(key) = cover_rx.recv().await {
+                let c = core.lock().ok().and_then(|g| g.clone());
+                let fallback = cover_port.load(Ordering::SeqCst);
+                let img = match c {
+                    Some(c) => fetch_cover(&c, &key, fallback).await,
+                    None => None,
+                };
+                if img.is_none() {
+                    crate::app::log(&format!("Cover nicht geladen: {key}"));
+                }
+                notify(Msg::Cover(key, img));
+            }
+        });
+    }
+
+    let client = Arc::new(client);
+    let paired = Arc::new(AtomicBool::new(false));
+
+    // Suche per SOOD, dann Direktverbindung. Die Bibliothek verbindet danach
+    // selbstständig neu (z. B. nach einem Neustart des Cores).
+    {
+        let client = client.clone();
+        let notify = notify.clone();
+        let paired = paired.clone();
+        let disc_port = disc_port.clone();
+        tokio::spawn(async move {
+            loop {
+                let (discovery, mut rx) = match roon_sood::SoodDiscovery::start().await {
+                    Ok(x) => x,
+                    Err(e) => {
+                        crate::app::log(&format!("Discovery-Fehler: {e}"));
+                        notify(Msg::Status(format!("Netzwerkfehler bei der Suche ({e}) – neuer Versuch …")));
+                        tokio::time::sleep(Duration::from_secs(10)).await;
+                        continue;
+                    }
+                };
+                notify(Msg::Status("Suche Roon Core …".into()));
+                let found = loop {
+                    match rx.recv().await {
+                        Ok(c) => break Some(c),
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break None,
+                    }
+                };
+                discovery.stop().await;
+                let Some(found) = found else {
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    continue;
+                };
+                let name = found.name.clone().unwrap_or_else(|| "Roon Core".into());
+                let host = found.host.to_string();
+                crate::app::log(&format!("Core gefunden: {name} ({host}:{})", found.http_port));
+                disc_port.store(found.http_port, Ordering::SeqCst);
+                notify(Msg::Status(format!("„{name}“ gefunden – warte auf Freigabe in Roon …")));
+                let hint = {
+                    let p = paired.clone();
+                    let n = notify.clone();
+                    let nm = name.clone();
+                    tokio::spawn(async move {
+                        tokio::time::sleep(Duration::from_secs(6)).await;
+                        if !p.load(Ordering::SeqCst) {
+                            n(Msg::NeedsAuth(nm));
+                        }
+                    })
+                };
+                let res = client.connect(&host, found.http_port).await;
+                hint.abort();
+                match res {
+                    Ok(_) => break, // CorePaired kommt über die Events
+                    Err(e) => {
+                        crate::app::log(&format!("Verbindung zu {host} fehlgeschlagen: {e}"));
+                        notify(Msg::Status(format!("Verbindung fehlgeschlagen ({e}) – suche erneut …")));
+                        tokio::time::sleep(Duration::from_secs(5)).await;
+                    }
+                }
+            }
+        });
+    }
+
+    let generation = Arc::new(AtomicU64::new(0));
+    loop {
+        match events.recv().await {
+            Ok(RoonEvent::CoreFound { .. }) => {}
+            Ok(RoonEvent::CorePaired(c)) => {
+                crate::app::log(&format!("Verbunden mit {} ({})", c.display_name(), c.display_version()));
+                paired.store(true, Ordering::SeqCst);
+                notify(Msg::Status(format!("Verbunden mit {}", c.display_name())));
+                if let Ok(mut g) = core.lock() {
+                    *g = Some(c.clone());
+                }
+                let gen_id = generation.fetch_add(1, Ordering::SeqCst) + 1;
+                let generation = generation.clone();
+                let notify = notify.clone();
+                tokio::spawn(async move {
+                    let transport = c.transport();
+                    let mut rx = match transport.subscribe_zones().await {
+                        Ok(rx) => rx,
+                        Err(e) => {
+                            crate::app::log(&format!("subscribe_zones fehlgeschlagen: {e}"));
+                            notify(Msg::Status(format!("Fehler beim Abonnieren der Zonen: {e}")));
+                            return;
+                        }
+                    };
+                    while let Some(ev) = rx.recv().await {
+                        if generation.load(Ordering::SeqCst) != gen_id {
+                            break; // neuere Verbindung aktiv
+                        }
+                        match ev {
+                            ZoneEvent::Initial(zones) => {
+                                notify(Msg::Reset);
+                                for z in &zones {
+                                    notify(Msg::Zone(convert(z)));
+                                }
+                            }
+                            ZoneEvent::Added(zones) | ZoneEvent::Changed(zones) => {
+                                for z in &zones {
+                                    notify(Msg::Zone(convert(z)));
+                                }
+                            }
+                            ZoneEvent::Seeked(seeks) => {
+                                for s in seeks {
+                                    notify(Msg::Seek(s.zone_id, s.seek_position));
+                                }
+                            }
+                            ZoneEvent::Removed(ids) => {
+                                for id in ids {
+                                    notify(Msg::Removed(id));
+                                }
+                            }
+                        }
+                    }
+                });
+            }
+            Ok(RoonEvent::CoreLost { core_id }) | Ok(RoonEvent::CoreUnpaired { core_id }) => {
+                crate::app::log(&format!("Core getrennt: {core_id}"));
+                paired.store(false, Ordering::SeqCst);
+                generation.fetch_add(1, Ordering::SeqCst);
+                if let Ok(mut g) = core.lock() {
+                    *g = None;
+                }
+                notify(Msg::Reset);
+                notify(Msg::Status("Verbindung zum Core verloren – verbinde neu …".into()));
+            }
+            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+            Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+        }
+    }
+}
+
+async fn fetch_cover(core: &Core, key: &str, fallback_port: u16) -> Option<image::RgbaImage> {
+    let opts = ImageOptions {
+        scale: Some("fit".into()),
+        width: Some(240),
+        height: Some(240),
+        format: Some("image/jpeg".into()),
+    };
+    let decode = |bytes: &[u8]| image::load_from_memory(bytes).ok().map(|i| i.to_rgba8());
+
+    // URL zerlegen; falls der Core keinen HTTP-Port gemeldet hat, die Standard-Ports probieren
+    let url = core.image().image_url(key, &opts);
+    let rest = url.strip_prefix("http://")?;
+    let (hostport, path) = rest.split_once('/')?;
+    let (host, port) = hostport.rsplit_once(':')?;
+    let port: u16 = port.parse().ok()?;
+    let path = format!("/{path}");
+    let mut ports: Vec<u16> = Vec::new();
+    for p in [port, fallback_port, 9330, 9100] {
+        if p != 0 && !ports.contains(&p) {
+            ports.push(p);
+        }
+    }
+    for p in ports {
+        if let Some(bytes) = http_get(host, p, &path).await {
+            if let Some(img) = decode(&bytes) {
+                return Some(img);
+            }
+        }
+    }
+    None
+}
+
+async fn http_get(host: &str, port: u16, path: &str) -> Option<Vec<u8>> {
+    let fut = async {
+        let mut s = tokio::net::TcpStream::connect((host, port)).await.ok()?;
+        let req = format!("GET {path} HTTP/1.0\r\nHost: {host}:{port}\r\nConnection: close\r\n\r\n");
+        s.write_all(req.as_bytes()).await.ok()?;
+        let mut buf = Vec::new();
+        s.read_to_end(&mut buf).await.ok()?;
+        let pos = buf.windows(4).position(|w| w == b"\r\n\r\n")?;
+        let head = String::from_utf8_lossy(&buf[..pos]);
+        let status_ok = head.lines().next().map(|l| l.contains(" 200")).unwrap_or(false);
+        if !status_ok {
+            return None;
+        }
+        Some(buf[pos + 4..].to_vec())
+    };
+    tokio::time::timeout(Duration::from_secs(6), fut).await.ok().flatten()
+}

@@ -1,0 +1,94 @@
+# Roon Now Playing Overlay
+
+Kleines „Wird gespielt“-Panel für [Roon](https://roon.app) unter Windows 11.
+Es zeigt Cover, Titel, Interpret, Album und Fortschritt in einer dezenten Karte an einer wählbaren
+Bildschirmposition. Es blendet sich entweder nur bei einem neuen Titel ein oder bleibt dauerhaft stehen.
+
+- Eine einzelne EXE (ca. 2 MB), ohne Installation und ohne Runtime
+- Klickdurchlässig, nimmt keinen Fokus, erscheint nicht in Taskleiste oder Alt+Tab
+- Scharf bei jeder Windows-Skalierung (Per-Monitor-DPI)
+- Bedienung über das Tray-Symbol, Einstellungen werden gespeichert
+
+> **Status:** Noch nicht auf einem echten Windows-Rechner mit Roon getestet.
+
+## Benutzung
+
+1. `RoonNowPlaying.exe` starten.
+   - SmartScreen-Warnung (unsignierte EXE): „Weitere Informationen“, dann „Trotzdem ausführen“.
+   - Firewall-Abfrage: Zugriff für **private Netzwerke** erlauben, sonst wird der Core nicht gefunden.
+2. In Roon unter **Einstellungen → Erweiterungen** bei „Now Playing Overlay“ auf **Aktivieren** klicken
+   (einmalig, die Freigabe wird gespeichert).
+3. Das Programm läuft im Infobereich der Taskleiste (ggf. über den Pfeil ^):
+   - **Rechtsklick:** Menü mit Modus, Position (6 Positionen + Mitte), Monitor, Zone, Einblenddauer,
+     Größe, Abstand zum Rand, Fortschrittsbalken, Autostart, Demo-Modus
+   - **Linksklick** oder **Strg+Alt+N:** Overlay sofort ein- oder ausblenden
+
+Einstellungen, Roon-Kopplung und `log.txt` liegen in `%APPDATA%\RoonNowPlayingOverlay`.
+Liegt eine `config.json` neben der EXE, wird stattdessen dieser Ordner benutzt (portabler Betrieb).
+
+### config.json
+
+| Schlüssel | Bedeutung | Standard |
+|---|---|---|
+| `mode` | `toast` (bei neuem Titel) oder `persistent` (dauerhaft) | `toast` |
+| `corner` | `top-left`, `top-center`, `top-right`, `bottom-left`, `bottom-center`, `bottom-right`, `center` | `bottom-right` |
+| `margin` | Abstand zum Rand in px | `24` |
+| `monitor` | Gerätename, z. B. `\\.\DISPLAY2`; `null` = Hauptmonitor | `null` |
+| `toast_seconds` | Einblenddauer | `7` |
+| `zone` | Zonenname; `null` = automatisch die spielende Zone | `null` |
+| `show_progress` | Fortschrittsbalken | `true` |
+| `hide_when_paused` | im Dauerhaft-Modus bei Pause ausblenden | `false` |
+| `size_percent` | Größe zusätzlich zur Windows-Skalierung | `100` |
+| `hotkey` | z. B. `Ctrl+Alt+N`, `Ctrl+Shift+F9` | `Ctrl+Alt+N` |
+
+## Aufbau
+
+| Datei | Inhalt |
+|---|---|
+| `src/app.rs` | Windows-Teil: Layered Window, Animation, Tray-Menü, Hotkey, Autostart |
+| `src/roon.rs` | Hintergrund-Thread (tokio): Core-Suche (SOOD), Kopplung, Zonen-Abo, Cover |
+| `src/render.rs` | Zeichnet die Karte (tiny-skia + ab_glyph), plattformunabhängig |
+| `src/config.rs`, `src/model.rs`, `src/demo.rs` | Einstellungen, Datenmodell, Demo-Modus |
+| `assets/` | Symbol, Manifest (DPI), Versionsinfo |
+| `examples/render_test.rs` | Rendert Beispielkarten als PNG (zum Testen unter Linux) |
+
+Die Roon-Anbindung nutzt die Crates [`roon-api`](https://crates.io/crates/roon-api) und `roon-sood`.
+
+## Bauen
+
+### Unter Windows
+
+```
+rustup target add x86_64-pc-windows-gnu   # oder MSVC-Standardtoolchain
+cargo build --release
+```
+
+Symbol, Manifest und Versionsinfo werden nur beim GNU-Target eingebunden (`build.rs` ruft
+`x86_64-w64-mingw32-windres` auf). Ohne sie läuft das Programm trotzdem; die DPI-Einstellung wird
+zusätzlich zur Laufzeit gesetzt.
+
+### Cross-Compile unter Linux (so wurde die EXE gebaut)
+
+Mit rustup:
+
+```
+rustup target add x86_64-pc-windows-gnu
+sudo apt install gcc-mingw-w64-x86-64
+cargo build --release --target x86_64-pc-windows-gnu
+```
+
+Ohne Zugriff auf `static.rust-lang.org` ging es mit den Ubuntu-Paketen `rustc-1.97 cargo-1.97 rust-1.97-src`
+und `-Z build-std`. Dazu muss in der Paketquelle `library/std/Cargo.toml` die Windows-Abhängigkeit, die Debian
+entfernt hat, wieder ergänzt werden:
+
+```toml
+[target.'cfg(windows)'.dependencies.windows-link]
+path = "../windows_link"
+```
+
+```
+RUSTC=/usr/bin/rustc-1.97 RUSTC_BOOTSTRAP=1 cargo-1.97 build --release \
+  -Z build-std=std,panic_abort --target x86_64-pc-windows-gnu
+```
+
+Ergebnis: `target/x86_64-pc-windows-gnu/release/roon-nowplaying.exe`
