@@ -341,12 +341,15 @@ pub struct View<'a> {
     pub paused: bool,
     pub show_progress: bool,
     pub hover: Hit,
+    /// Button, dessen Liste gerade aufgeklappt ist
+    pub active: Hit,
 }
 
 pub struct Renderer {
     pub fonts: Option<Fonts>,
     base: Option<(u32, Pixmap)>,
     cover: Option<(String, u32, Pixmap)>,
+    list_base: Option<((u32, u32), Pixmap)>,
 }
 
 pub fn size_for(scale: f32) -> (u32, u32) {
@@ -393,9 +396,32 @@ fn icon_source(pm: &mut Pixmap, cx: f32, cy: f32, s: f32, a: u8) {
     }
 }
 
+/// Karte (abgerundet, halbtransparent) mit weichem Schatten.
+fn card_with_shadow(w: u32, h: u32, card_h: f32, s: f32) -> Pixmap {
+    let mut pm = Pixmap::new(w, h).expect("Pixmap");
+    let mut mask = Pixmap::new(w, h).expect("Pixmap");
+    fill(
+        &mut mask,
+        &rrect(CARD_X * s, (CARD_Y + 5.0) * s, CARD_W * s, card_h * s, 14.0 * s),
+        &paint(0, 0, 0, 255),
+    );
+    let mut alpha: Vec<u8> = mask.pixels().iter().map(|p| p.alpha()).collect();
+    let r = (5.0 * s).round().max(1.0) as usize;
+    for _ in 0..3 {
+        box_blur(&mut alpha, w as usize, h as usize, r);
+    }
+    for (px, a) in pm.pixels_mut().iter_mut().zip(alpha) {
+        let a = (a as f32 * 0.55) as u8;
+        *px = PremultipliedColorU8::from_rgba(0, 0, 0, a).expect("gültig");
+    }
+    let card = rrect(CARD_X * s, CARD_Y * s, CARD_W * s, card_h * s, 14.0 * s);
+    fill(&mut pm, &card, &paint(22, 22, 26, 240));
+    pm
+}
+
 impl Renderer {
     pub fn new(fonts: Option<Fonts>) -> Self {
-        Self { fonts, base: None, cover: None }
+        Self { fonts, base: None, cover: None, list_base: None }
     }
 
     fn base(&mut self, s: f32) -> Pixmap {
@@ -406,27 +432,7 @@ impl Renderer {
             }
         }
         let (w, h) = size_for(s);
-        let mut pm = Pixmap::new(w, h).expect("Pixmap");
-
-        // Schatten: Karte als Maske, weichgezeichnet, leicht nach unten versetzt
-        let mut mask = Pixmap::new(w, h).expect("Pixmap");
-        fill(
-            &mut mask,
-            &rrect(CARD_X * s, (CARD_Y + 5.0) * s, CARD_W * s, CARD_H * s, 14.0 * s),
-            &paint(0, 0, 0, 255),
-        );
-        let mut alpha: Vec<u8> = mask.pixels().iter().map(|p| p.alpha()).collect();
-        let r = (5.0 * s).round().max(1.0) as usize;
-        for _ in 0..3 {
-            box_blur(&mut alpha, w as usize, h as usize, r);
-        }
-        for (px, a) in pm.pixels_mut().iter_mut().zip(alpha) {
-            let a = (a as f32 * 0.55) as u8;
-            *px = PremultipliedColorU8::from_rgba(0, 0, 0, a).expect("gültig");
-        }
-        let card = rrect(CARD_X * s, CARD_Y * s, CARD_W * s, CARD_H * s, 14.0 * s);
-        fill(&mut pm, &card, &paint(22, 22, 26, 240));
-
+        let pm = card_with_shadow(w, h, CARD_H, s);
         self.base = Some((key, pm.clone()));
         pm
     }
@@ -513,7 +519,7 @@ impl Renderer {
         // Buttons
         for h in [Hit::Queue, Hit::Source] {
             let (bx, by, bw, bh) = button_rect(h).unwrap();
-            let hovered = v.hover == h;
+            let hovered = v.hover == h || v.active == h;
             if hovered {
                 fill(&mut pm, &rrect(bx * s, by * s, bw * s, bh * s, 7.0 * s), &paint(255, 255, 255, 32));
             }
@@ -588,6 +594,179 @@ impl Renderer {
             }
         }
         let _ = Color::TRANSPARENT;
+        pm
+    }
+}
+
+// ---------------------------------------------------------------- Aufklappliste
+
+pub const LIST_ROW: f32 = 30.0;
+pub const LIST_HEADER: f32 = 34.0;
+/// So weit liegt die Liste hinter dem Panel (dort verschwinden die runden Ecken).
+pub const LIST_OVERLAP: f32 = 18.0;
+pub const LIST_PAD: f32 = 8.0;
+pub const LIST_MAX_ROWS: usize = 12;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Mark {
+    /// laufender Titel
+    Play,
+    /// gewählter Eintrag
+    Check,
+}
+
+#[derive(Clone, Debug)]
+pub struct ListRow {
+    pub text: String,
+    pub detail: String,
+    pub marked: bool,
+    pub enabled: bool,
+}
+
+pub struct ListView<'a> {
+    pub header: &'a str,
+    pub header_detail: &'a str,
+    pub rows: &'a [ListRow],
+    /// Anzahl sichtbarer Zeilen
+    pub visible: usize,
+    pub scroll: usize,
+    pub hover: Option<usize>,
+    pub opens_up: bool,
+    pub mark: Mark,
+}
+
+pub fn list_card_h(visible: usize) -> f32 {
+    LIST_HEADER + visible.max(1) as f32 * LIST_ROW + LIST_PAD + LIST_OVERLAP
+}
+
+pub fn list_win_h(visible: usize) -> f32 {
+    list_card_h(visible) + 2.0 * CARD_Y
+}
+
+fn list_content_top(opens_up: bool) -> f32 {
+    CARD_Y + if opens_up { 0.0 } else { LIST_OVERLAP }
+}
+
+/// Zeile unter dem Mauszeiger (logische Koordinaten relativ zum Listenfenster).
+pub fn list_hit(x: f32, y: f32, n_rows: usize, visible: usize, scroll: usize, opens_up: bool) -> Option<usize> {
+    if x < CARD_X + 4.0 || x > CARD_X + CARD_W - 4.0 {
+        return None;
+    }
+    let top = list_content_top(opens_up) + LIST_HEADER;
+    if y < top {
+        return None;
+    }
+    let i = ((y - top) / LIST_ROW) as usize;
+    if i >= visible || scroll + i >= n_rows {
+        return None;
+    }
+    Some(scroll + i)
+}
+
+impl Renderer {
+    pub fn render_list(&mut self, v: &ListView, s: f32) -> Pixmap {
+        let card_h = list_card_h(v.visible);
+        let w = (WIN_W * s).round() as u32;
+        let h = (list_win_h(v.visible) * s).round() as u32;
+        let key = ((s * 1000.0) as u32, (card_h * 10.0) as u32);
+        let mut pm = match &self.list_base {
+            Some((k, pm)) if *k == key => pm.clone(),
+            _ => {
+                let pm = card_with_shadow(w, h, card_h, s);
+                self.list_base = Some((key, pm.clone()));
+                pm
+            }
+        };
+        let half = 0.5 * s;
+        let border = rrect(
+            CARD_X * s + half,
+            CARD_Y * s + half,
+            CARD_W * s - 2.0 * half,
+            card_h * s - 2.0 * half,
+            14.0 * s - half,
+        );
+        let stroke = Stroke { width: s.max(1.0), ..Stroke::default() };
+        pm.stroke_path(&border, &paint(255, 255, 255, 28), &stroke, Transform::identity(), None);
+
+        let fg = [242, 242, 244];
+        let top = list_content_top(v.opens_up) * s;
+        let left = (CARD_X + 16.0) * s;
+        let scrolling = v.rows.len() > v.visible;
+        let right = (CARD_X + CARD_W - 16.0 - if scrolling { 6.0 } else { 0.0 }) * s;
+
+        // Kopfzeile
+        if let Some(f) = &self.fonts {
+            f.draw(&mut pm, v.header, 1, 11.0 * s, left, top + 22.0 * s, f32::MAX, fg, 0.5);
+            if !v.header_detail.is_empty() {
+                let w = f.measure(v.header_detail, 0, 11.0 * s);
+                f.draw(&mut pm, v.header_detail, 0, 11.0 * s, right - w, top + 22.0 * s, f32::MAX, fg, 0.45);
+            }
+        }
+        if let Some(r) = tiny_skia::Rect::from_xywh((CARD_X + 12.0) * s, top + (LIST_HEADER - 1.0) * s, (CARD_W - 24.0) * s, s.max(1.0)) {
+            pm.fill_rect(r, &paint(255, 255, 255, 20), Transform::identity(), None);
+        }
+
+        // Zeilen
+        let n = v.rows.len().saturating_sub(v.scroll).min(v.visible);
+        for vi in 0..n {
+            let idx = v.scroll + vi;
+            let row = &v.rows[idx];
+            let y0 = top + (LIST_HEADER + vi as f32 * LIST_ROW) * s;
+            if v.hover == Some(idx) && row.enabled {
+                fill(
+                    &mut pm,
+                    &rrect((CARD_X + 6.0) * s, y0 + 1.0 * s, (CARD_W - 12.0) * s, (LIST_ROW - 2.0) * s, 7.0 * s),
+                    &paint(255, 255, 255, 26),
+                );
+            }
+            let cy = y0 + LIST_ROW / 2.0 * s;
+            if row.marked {
+                let p = paint(242, 242, 244, 230);
+                let mut pb = PathBuilder::new();
+                match v.mark {
+                    Mark::Play => {
+                        pb.move_to(left, cy - 4.5 * s);
+                        pb.line_to(left + 8.0 * s, cy);
+                        pb.line_to(left, cy + 4.5 * s);
+                        pb.close();
+                        if let Some(t) = pb.finish() {
+                            fill(&mut pm, &t, &p);
+                        }
+                    }
+                    Mark::Check => {
+                        pb.move_to(left, cy);
+                        pb.line_to(left + 3.5 * s, cy + 3.5 * s);
+                        pb.line_to(left + 10.0 * s, cy - 4.0 * s);
+                        if let Some(t) = pb.finish() {
+                            let st = Stroke { width: 1.8 * s, line_cap: tiny_skia::LineCap::Round, ..Stroke::default() };
+                            pm.stroke_path(&t, &p, &st, Transform::identity(), None);
+                        }
+                    }
+                }
+            }
+            let Some(f) = &self.fonts else { continue };
+            let tx = (CARD_X + 34.0) * s;
+            let base = y0 + 20.0 * s;
+            let cap = (right - tx) * 0.45;
+            let dw = if row.detail.is_empty() { 0.0 } else { f.measure(&row.detail, 0, 12.0 * s).min(cap) };
+            if dw > 0.0 {
+                f.draw(&mut pm, &row.detail, 0, 12.0 * s, right - dw, base, cap, fg, if row.enabled { 0.55 } else { 0.35 });
+            }
+            let maxw = right - tx - dw - if dw > 0.0 { 14.0 * s } else { 0.0 };
+            let alpha = if !row.enabled { 0.5 } else if row.marked { 1.0 } else { 0.88 };
+            f.draw(&mut pm, &row.text, if row.marked { 1 } else { 0 }, 13.0 * s, tx, base, maxw, fg, alpha);
+        }
+
+        // Scrollbalken
+        if scrolling {
+            let track_y = top + LIST_HEADER * s + 4.0 * s;
+            let track_h = v.visible as f32 * LIST_ROW * s - 8.0 * s;
+            let total = v.rows.len() as f32;
+            let th = (track_h * v.visible as f32 / total).max(16.0 * s);
+            let max_scroll = (v.rows.len() - v.visible) as f32;
+            let ty = track_y + (track_h - th) * (v.scroll as f32 / max_scroll).clamp(0.0, 1.0);
+            fill(&mut pm, &rrect((CARD_X + CARD_W - 10.0) * s, ty, 3.0 * s, th, 1.5 * s), &paint(255, 255, 255, 70));
+        }
         pm
     }
 }

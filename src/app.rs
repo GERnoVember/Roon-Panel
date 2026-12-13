@@ -3,8 +3,8 @@ use crate::roon;
 use roon_nowplaying::config::{Config, Corner, Mode};
 use roon_nowplaying::demo::{self, DEMO_ZONE_ID, Demo};
 use roon_nowplaying::model::{Msg, PlayState, QueueEntry, Req, ZoneInfo, fmt_time};
-use roon_nowplaying::render::{self, Fonts, Hit, Renderer, SLIDE, View};
-use std::cell::RefCell;
+use roon_nowplaying::render::{self, Fonts, Hit, ListRow, ListView, Mark, Renderer, SLIDE, View};
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::io::Write as _;
@@ -28,9 +28,7 @@ use windows::core::{GUID, PCSTR, PCWSTR, PWSTR, w};
 
 const WM_APP_ROON: u32 = WM_APP + 1;
 const WM_APP_TRAY: u32 = WM_APP + 2;
-const WM_APP_MENU: u32 = WM_APP + 3;
-const MENU_QUEUE: usize = 1;
-const MENU_SOURCE: usize = 2;
+const WM_APP_CLOSEDRAWER: u32 = WM_APP + 3;
 // Nicht in der windows-Crate enthalten
 const WM_MOUSELEAVE_: u32 = 0x02A3;
 const NIN_KEYSELECT_: u32 = WM_USER + 1;
@@ -299,19 +297,6 @@ fn bring_roon() -> bool {
     false
 }
 
-/// & in Menütexten würde sonst als Tastenkürzel-Markierung gelten
-fn menu_text(s: &str) -> String {
-    s.replace('&', "&&")
-}
-
-fn shorten(s: &str, max: usize) -> String {
-    if s.chars().count() <= max {
-        s.to_string()
-    } else {
-        s.chars().take(max - 1).collect::<String>() + "…"
-    }
-}
-
 // ---------------------------------------------------------------- Monitore
 
 struct Mon {
@@ -393,6 +378,50 @@ impl Drop for Surface {
     }
 }
 
+/// Kopiert eine RGBA-Pixmap in die (ggf. neu angelegte) BGRA-Zeichenfläche.
+fn blit(pm: &tiny_skia::Pixmap, surface: &mut Option<Surface>) {
+    let (w, h) = (pm.width() as i32, pm.height() as i32);
+    if surface.as_ref().map(|sf| (sf.w, sf.h)) != Some((w, h)) {
+        *surface = Surface::new(w, h);
+    }
+    let Some(sf) = surface.as_ref() else { return };
+    let dst = unsafe { std::slice::from_raw_parts_mut(sf.bits, (w * h * 4) as usize) };
+    for (d, s) in dst.chunks_exact_mut(4).zip(pm.data().chunks_exact(4)) {
+        d[0] = s[2];
+        d[1] = s[1];
+        d[2] = s[0];
+        d[3] = s[3];
+    }
+}
+
+// ---------------------------------------------------------------- Klick daneben schließt die Liste
+
+thread_local! {
+    /// ctrl, overlay, drawer
+    static HOOK_WINS: Cell<[isize; 3]> = const { Cell::new([0; 3]) };
+}
+
+unsafe extern "system" fn ll_mouse(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    unsafe {
+        if code >= 0 && matches!(wp.0 as u32, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN) {
+            let info = &*(lp.0 as *const MSLLHOOKSTRUCT);
+            let [ctrl, ov, dr] = HOOK_WINS.with(|c| c.get());
+            let inside = [ov, dr].iter().any(|&h| {
+                let mut r = RECT::default();
+                GetWindowRect(HWND(h as *mut c_void), &mut r).is_ok()
+                    && info.pt.x >= r.left
+                    && info.pt.x < r.right
+                    && info.pt.y >= r.top
+                    && info.pt.y < r.bottom
+            });
+            if !inside {
+                let _ = PostMessageW(Some(HWND(ctrl as *mut c_void)), WM_APP_CLOSEDRAWER, WPARAM(0), LPARAM(0));
+            }
+        }
+        CallNextHookEx(None, code, wp, lp)
+    }
+}
+
 // ---------------------------------------------------------------- App-Zustand
 
 #[derive(Clone, Copy, Default)]
@@ -401,6 +430,7 @@ struct Placement {
     y: i32,
     scale: f32,
     vdir: i32,
+    work: RECT,
 }
 
 struct Anim {
@@ -409,6 +439,59 @@ struct Anim {
     start: Instant,
     dur: f32,
     value: f32,
+    running: bool,
+}
+
+impl Anim {
+    fn new() -> Self {
+        Anim { from: 0.0, to: 0.0, start: Instant::now(), dur: 0.3, value: 0.0, running: false }
+    }
+    fn go(&mut self, to: f32, dur: f32) {
+        self.from = self.value;
+        self.to = to;
+        self.start = Instant::now();
+        self.dur = dur;
+        self.running = true;
+    }
+    /// Schritt; true, wenn fertig
+    fn step(&mut self) -> bool {
+        let t = (self.start.elapsed().as_secs_f32() / self.dur).clamp(0.0, 1.0);
+        self.value = self.from + (self.to - self.from) * t;
+        if t >= 1.0 {
+            self.running = false;
+        }
+        !self.running
+    }
+    fn eased(&self) -> f32 {
+        let v = self.value.clamp(0.0, 1.0);
+        v * v * (3.0 - 2.0 * v)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DrawerKind {
+    Queue,
+    Zones,
+}
+
+/// Aufklappliste (Wiedergabeliste bzw. Wiedergabegeräte)
+struct Drawer {
+    kind: DrawerKind,
+    rows: Vec<ListRow>,
+    actions: Vec<Option<PanelCmd>>,
+    header_detail: String,
+    visible: usize,
+    scroll: usize,
+    hover: Option<usize>,
+    pressed: Option<usize>,
+    opens_up: bool,
+    x: i32,
+    y: i32,
+    scale: f32,
+    surface: Option<Surface>,
+    anim: Anim,
+    open: bool,
+    tracking: bool,
 }
 
 struct Entry {
@@ -444,6 +527,11 @@ enum PanelCmd {
 struct App {
     ctrl: HWND,
     overlay: HWND,
+    drawer_hwnd: HWND,
+    hinst: HINSTANCE,
+    hook: Option<HHOOK>,
+    dr: Drawer,
+    queue_wanted: bool,
     icon: HICON,
     cfg: Config,
     cfg_path: PathBuf,
@@ -474,9 +562,7 @@ struct App {
     tray_hover: bool,
     tray_miss: u32,
     fast_hide: bool,
-    menu_open: bool,
     queue_for: Option<String>,
-    queue_result: Option<Result<Vec<QueueEntry>, String>>,
 }
 
 thread_local! {
@@ -576,6 +662,13 @@ impl App {
             if is_track && playing && self.cfg.mode == Mode::Toast {
                 self.toast_until = Some(Instant::now() + Duration::from_secs(self.cfg.toast_seconds as u64));
             }
+            if self.dr.open && self.dr.kind == DrawerKind::Queue {
+                self.request_queue(); // neuer Titel → Liste neu laden
+            }
+        }
+        if self.dr.open && self.dr.kind == DrawerKind::Zones {
+            let (rows, actions) = self.zone_rows();
+            self.set_drawer_rows(rows, actions, String::new());
         }
         if self.anim.value > 0.0 {
             self.redraw();
@@ -584,7 +677,7 @@ impl App {
     }
 
     fn want_visible(&self) -> bool {
-        if self.tray_hover || self.hover != Hit::None || self.menu_open {
+        if self.tray_hover || self.hover != Hit::None || self.dr.open {
             return true;
         }
         match self.cfg.mode {
@@ -599,6 +692,9 @@ impl App {
     }
 
     fn toggle_now(&mut self) {
+        if self.dr.open {
+            self.close_drawer();
+        }
         match self.cfg.mode {
             Mode::Toast => {
                 if self.want_visible() {
@@ -649,7 +745,7 @@ impl App {
             1 => work.bottom - h - m,
             _ => work.top + (work.bottom - work.top - h) / 2,
         };
-        Placement { x, y, scale, vdir: c.v() }
+        Placement { x, y, scale, vdir: c.v(), work }
     }
 
     fn redraw(&mut self) {
@@ -680,6 +776,7 @@ impl App {
                     paused: matches!(e.z.state, PlayState::Paused | PlayState::Stopped),
                     show_progress: self.cfg.show_progress,
                     hover: self.hover,
+                    active: self.active_button(),
                 };
                 self.renderer.render(&view, s)
             }
@@ -694,29 +791,18 @@ impl App {
                     paused: false,
                     show_progress: false,
                     hover: self.hover,
+                    active: self.active_button(),
                 };
                 self.renderer.render(&view, s)
             }
         };
-        let (w, h) = (pm.width() as i32, pm.height() as i32);
-        if self.surface.as_ref().map(|sf| (sf.w, sf.h)) != Some((w, h)) {
-            self.surface = Surface::new(w, h);
-        }
-        let Some(sf) = &self.surface else { return };
-        let dst = unsafe { std::slice::from_raw_parts_mut(sf.bits, (w * h * 4) as usize) };
-        for (d, s) in dst.chunks_exact_mut(4).zip(pm.data().chunks_exact(4)) {
-            d[0] = s[2];
-            d[1] = s[1];
-            d[2] = s[0];
-            d[3] = s[3];
-        }
+        blit(&pm, &mut self.surface);
         self.present();
     }
 
     fn present(&self) {
         let Some(sf) = &self.surface else { return };
-        let v = self.anim.value.clamp(0.0, 1.0);
-        let e = v * v * (3.0 - 2.0 * v);
+        let e = self.anim.eased();
         let dy = (self.place.vdir as f32 * (1.0 - e) * SLIDE * self.place.scale).round() as i32;
         let pt = POINT { x: self.place.x, y: self.place.y + dy };
         let size = SIZE { cx: sf.w, cy: sf.h };
@@ -771,10 +857,7 @@ impl App {
             }
             self.bring_to_top();
         }
-        self.anim.from = self.anim.value;
-        self.anim.to = target;
-        self.anim.start = Instant::now();
-        self.anim.dur = if target > 0.0 {
+        let dur = if target > 0.0 {
             0.30
         } else if self.fast_hide {
             0.12
@@ -782,21 +865,38 @@ impl App {
             0.45
         };
         self.fast_hide = false;
+        self.anim.go(target, dur);
+        self.start_anim_timer();
+    }
+
+    fn start_anim_timer(&self) {
         unsafe {
             SetTimer(Some(self.ctrl), TIMER_ANIM, 15, None);
         }
     }
 
     fn anim_step(&mut self) {
-        let t = (self.anim.start.elapsed().as_secs_f32() / self.anim.dur).clamp(0.0, 1.0);
-        self.anim.value = self.anim.from + (self.anim.to - self.anim.from) * t;
-        self.present();
-        if t >= 1.0 {
-            unsafe {
-                let _ = KillTimer(Some(self.ctrl), TIMER_ANIM);
-                if self.anim.to <= 0.0 {
+        if self.anim.running {
+            let done = self.anim.step();
+            self.present();
+            if done && self.anim.to <= 0.0 {
+                unsafe {
                     let _ = ShowWindow(self.overlay, SW_HIDE);
                 }
+            }
+        }
+        if self.dr.anim.running {
+            let done = self.dr.anim.step();
+            self.drawer_present();
+            if done && self.dr.anim.to <= 0.0 {
+                unsafe {
+                    let _ = ShowWindow(self.drawer_hwnd, SW_HIDE);
+                }
+            }
+        }
+        if !self.anim.running && !self.dr.anim.running {
+            unsafe {
+                let _ = KillTimer(Some(self.ctrl), TIMER_ANIM);
             }
         }
     }
@@ -876,10 +976,7 @@ impl App {
             }
             Msg::Queue(zone, res) => {
                 if self.queue_for.as_deref() == Some(zone.as_str()) {
-                    self.queue_result = Some(res);
-                    unsafe {
-                        let _ = PostMessageW(Some(self.ctrl), WM_APP_MENU, WPARAM(MENU_QUEUE), LPARAM(0));
-                    }
+                    self.on_queue(res);
                 }
             }
             Msg::Cover(key, img) => {
@@ -1031,26 +1128,36 @@ impl App {
         }
         match h {
             Hit::Card => {
+                self.close_drawer();
                 if !bring_roon() {
                     self.balloon("Roon nicht gefunden", "Roon läuft nicht und wurde nicht am Standardort gefunden.");
                 }
             }
-            Hit::Queue => self.request_queue(),
-            Hit::Source => unsafe {
-                let _ = PostMessageW(Some(self.ctrl), WM_APP_MENU, WPARAM(MENU_SOURCE), LPARAM(0));
-            },
+            Hit::Queue => {
+                if self.dr.open && self.dr.kind == DrawerKind::Queue {
+                    self.close_drawer();
+                } else {
+                    self.queue_wanted = true;
+                    self.request_queue();
+                }
+            }
+            Hit::Source => {
+                if self.dr.open && self.dr.kind == DrawerKind::Zones {
+                    self.close_drawer();
+                } else {
+                    let (rows, actions) = self.zone_rows();
+                    self.open_drawer(DrawerKind::Zones, rows, actions, String::new());
+                }
+            }
             Hit::None => {}
         }
     }
 
     fn request_queue(&mut self) {
-        let post = |a: &Self| unsafe {
-            let _ = PostMessageW(Some(a.ctrl), WM_APP_MENU, WPARAM(MENU_QUEUE), LPARAM(0));
-        };
         if let Some(d) = &self.demo {
             self.queue_for = Some(DEMO_ZONE_ID.into());
-            self.queue_result = Some(Ok(d.queue()));
-            post(self);
+            let q = d.queue();
+            self.on_queue(Ok(q));
             return;
         }
         match self.current.clone() {
@@ -1060,107 +1167,312 @@ impl App {
             }
             None => {
                 self.queue_for = None;
-                self.queue_result = Some(Ok(Vec::new()));
-                post(self);
+                self.on_queue(Ok(Vec::new()));
             }
         }
     }
 
-    /// Menü an einem Panel-Button: (Menü, Befehle, Bildschirmpunkt, Ausrichtung)
-    fn build_panel_menu(&mut self, kind: usize) -> Option<(HMENU, Vec<PanelCmd>, POINT, TRACK_POPUP_MENU_FLAGS)> {
-        let mut cmds: Vec<PanelCmd> = Vec::new();
-        let menu = unsafe { CreatePopupMenu().ok()? };
-        let mut add = |text: &str, cmd: Option<PanelCmd>, checked: bool| {
-            let mut flags = MF_STRING | MENU_ITEM_FLAGS(MFT_RADIOCHECK.0);
-            if checked {
-                flags |= MF_CHECKED;
+    fn on_queue(&mut self, res: Result<Vec<QueueEntry>, String>) {
+        let showing = self.dr.open && self.dr.kind == DrawerKind::Queue;
+        if !self.queue_wanted && !showing {
+            return;
+        }
+        self.queue_wanted = false;
+        let zone = self.queue_for.clone().unwrap_or_default();
+        let demo = zone == DEMO_ZONE_ID;
+        let mut rows = Vec::new();
+        let mut actions = Vec::new();
+        let mut detail = String::new();
+        let info = |t: &str| ListRow { text: t.into(), detail: String::new(), marked: false, enabled: false };
+        match res {
+            Ok(items) if items.is_empty() => {
+                rows.push(info("Die Wiedergabeliste ist leer"));
+                actions.push(None);
             }
-            let id = match cmd {
-                Some(c) => {
-                    cmds.push(c);
-                    CMD_BASE + cmds.len() - 1
-                }
-                None => {
-                    if !checked {
-                        flags |= MF_GRAYED;
+            Ok(items) => {
+                detail = if items.len() == 1 { "1 Titel".into() } else { format!("{} Titel", items.len()) };
+                for (i, it) in items.iter().enumerate() {
+                    let mut text = it.title.clone();
+                    if !it.artist.is_empty() {
+                        text += &format!(" – {}", it.artist);
                     }
-                    0
+                    rows.push(ListRow {
+                        text,
+                        detail: it.length.map(fmt_time).unwrap_or_default(),
+                        marked: i == 0, // erster Eintrag = laufender Titel
+                        enabled: true,
+                    });
+                    actions.push(if i == 0 {
+                        None
+                    } else if demo {
+                        Some(PanelCmd::DemoJump(it.id))
+                    } else {
+                        Some(PanelCmd::Play(zone.clone(), it.id))
+                    });
                 }
-            };
-            let t = wide(text);
-            unsafe {
-                let _ = AppendMenuW(menu, flags, id, PCWSTR(t.as_ptr()));
             }
-        };
-        let hit = if kind == MENU_QUEUE {
-            let res = self.queue_result.take()?;
-            let zone = self.queue_for.clone().unwrap_or_default();
-            let demo = zone == DEMO_ZONE_ID;
-            match res {
-                Ok(items) if items.is_empty() => add("Die Wiedergabeliste ist leer", None, false),
-                Ok(items) => {
-                    const MAX: usize = 30;
-                    for (i, it) in items.iter().take(MAX).enumerate() {
-                        let mut label = menu_text(&shorten(&it.title, 48));
-                        if !it.artist.is_empty() {
-                            label += &format!(" – {}", menu_text(&shorten(&it.artist, 32)));
-                        }
-                        if let Some(l) = it.length {
-                            label += &format!("\t{}", fmt_time(l));
-                        }
-                        // Der erste Eintrag ist der laufende Titel
-                        let cmd = if i == 0 {
-                            None
-                        } else if demo {
-                            Some(PanelCmd::DemoJump(it.id))
-                        } else {
-                            Some(PanelCmd::Play(zone.clone(), it.id))
-                        };
-                        add(&label, cmd, i == 0);
-                    }
-                    if items.len() > MAX {
-                        add(&format!("… und {} weitere", items.len() - MAX), None, false);
-                    }
-                }
-                Err(_) => add("Wiedergabeliste nicht verfügbar", None, false),
+            Err(_) => {
+                rows.push(info("Wiedergabeliste nicht verfügbar"));
+                actions.push(None);
             }
-            Hit::Queue
+        }
+        if showing {
+            self.set_drawer_rows(rows, actions, detail);
         } else {
-            add("Automatisch (spielende Zone)", Some(PanelCmd::Zone(None)), self.cfg.zone.is_none());
-            for e in self.zones.iter().filter(|e| e.z.id != DEMO_ZONE_ID) {
-                let mut label = menu_text(&e.z.name);
-                if let Some(t) = &e.z.track {
+            self.open_drawer(DrawerKind::Queue, rows, actions, detail);
+        }
+    }
+
+    fn zone_rows(&self) -> (Vec<ListRow>, Vec<Option<PanelCmd>>) {
+        let mut rows = vec![ListRow {
+            text: "Automatisch".into(),
+            detail: "spielende Zone".into(),
+            marked: self.cfg.zone.is_none(),
+            enabled: true,
+        }];
+        let mut actions = vec![Some(PanelCmd::Zone(None))];
+        for e in self.zones.iter().filter(|e| e.z.id != DEMO_ZONE_ID) {
+            let detail = match &e.z.track {
+                Some(t) => {
                     let sym = match e.z.state {
                         PlayState::Playing => "▶ ",
                         PlayState::Paused => "❚❚ ",
                         _ => "",
                     };
-                    label += &format!("\t{sym}{}", menu_text(&shorten(&t.title, 36)));
+                    format!("{sym}{}", t.title)
                 }
-                let checked = self.cfg.zone.as_deref() == Some(e.z.name.as_str());
-                add(&label, Some(PanelCmd::Zone(Some(e.z.name.clone()))), checked);
-            }
-            if self.zones.iter().all(|e| e.z.id == DEMO_ZONE_ID) {
-                add("Keine Wiedergabegeräte gefunden", None, false);
-            }
-            if self.demo.is_some() {
-                add("(Demo-Modus aktiv – zeigt die Demo-Zone)", None, false);
-            }
-            Hit::Source
-        };
-        // Neben dem Button aufklappen, Richtung abhängig von der Panel-Position
-        let (bx, by, _bw, bh) = render::button_rect(hit)?;
-        let s = self.place.scale;
-        let v = self.anim.value.clamp(0.0, 1.0);
-        let e = v * v * (3.0 - 2.0 * v);
-        let dy = (self.place.vdir as f32 * (1.0 - e) * SLIDE * s).round() as i32;
-        let x = self.place.x + (bx * s).round() as i32 - (4.0 * s) as i32;
-        let (y, valign) = if self.place.vdir == 1 {
-            (self.place.y + dy + ((by + bh) * s).round() as i32, TPM_BOTTOMALIGN)
+                None => String::new(),
+            };
+            rows.push(ListRow {
+                text: e.z.name.clone(),
+                detail,
+                marked: self.cfg.zone.as_deref() == Some(e.z.name.as_str()),
+                enabled: true,
+            });
+            actions.push(Some(PanelCmd::Zone(Some(e.z.name.clone()))));
+        }
+        if self.demo.is_some() {
+            rows.push(ListRow {
+                text: "Demo-Modus aktiv – zeigt die Demo-Zone".into(),
+                detail: String::new(),
+                marked: false,
+                enabled: false,
+            });
+            actions.push(None);
+        }
+        (rows, actions)
+    }
+
+    // ------------------------------------------------ Aufklappliste
+
+    fn active_button(&self) -> Hit {
+        if !self.dr.open {
+            return Hit::None;
+        }
+        match self.dr.kind {
+            DrawerKind::Queue => Hit::Queue,
+            DrawerKind::Zones => Hit::Source,
+        }
+    }
+
+    fn layout_drawer(&mut self) {
+        let s = self.place.scale.max(0.1);
+        let opens_up = self.place.vdir != -1;
+        let card_top = self.place.y as f32 + render::CARD_Y * s;
+        let card_bot = card_top + render::CARD_H * s;
+        let work = self.place.work;
+        let avail = if opens_up { card_top - work.top as f32 } else { work.bottom as f32 - card_bot } / s;
+        let max_rows = ((avail - 8.0 - render::LIST_HEADER - render::LIST_PAD) / render::LIST_ROW).floor().max(1.0) as usize;
+        let visible = self.dr.rows.len().clamp(1, render::LIST_MAX_ROWS).min(max_rows);
+        self.dr.visible = visible;
+        self.dr.scroll = self.dr.scroll.min(self.dr.rows.len().saturating_sub(visible));
+        self.dr.opens_up = opens_up;
+        self.dr.scale = s;
+        self.dr.x = self.place.x;
+        let card_h = render::list_card_h(visible);
+        self.dr.y = if opens_up {
+            (card_top + render::LIST_OVERLAP * s - (render::CARD_Y + card_h) * s).round() as i32
         } else {
-            (self.place.y + dy + (by * s).round() as i32, TPM_TOPALIGN)
+            (card_bot - render::LIST_OVERLAP * s - render::CARD_Y * s).round() as i32
         };
-        Some((menu, cmds, POINT { x, y }, TPM_RIGHTALIGN | valign))
+    }
+
+    fn drawer_redraw(&mut self) {
+        let header = match self.dr.kind {
+            DrawerKind::Queue => "WIEDERGABELISTE",
+            DrawerKind::Zones => "WIEDERGABEGERÄT",
+        };
+        let view = ListView {
+            header,
+            header_detail: &self.dr.header_detail,
+            rows: &self.dr.rows,
+            visible: self.dr.visible,
+            scroll: self.dr.scroll,
+            hover: self.dr.hover,
+            opens_up: self.dr.opens_up,
+            mark: if self.dr.kind == DrawerKind::Queue { Mark::Play } else { Mark::Check },
+        };
+        let pm = self.renderer.render_list(&view, self.dr.scale);
+        blit(&pm, &mut self.dr.surface);
+        self.drawer_present();
+    }
+
+    /// Fährt hinter dem Panel heraus: sichtbar ist ein wachsender Ausschnitt,
+    /// dessen dem Panel zugewandte Kante fest bleibt.
+    fn drawer_present(&self) {
+        let Some(sf) = &self.dr.surface else { return };
+        let e = self.dr.anim.eased();
+        let full = sf.h;
+        let vis = ((full as f32) * e).round().max(1.0) as i32;
+        let (pt, src) = if self.dr.opens_up {
+            (POINT { x: self.dr.x, y: self.dr.y + full - vis }, POINT { x: 0, y: 0 })
+        } else {
+            (POINT { x: self.dr.x, y: self.dr.y }, POINT { x: 0, y: full - vis })
+        };
+        let size = SIZE { cx: sf.w, cy: vis };
+        let blend = BLENDFUNCTION {
+            BlendOp: AC_SRC_OVER as u8,
+            BlendFlags: 0,
+            SourceConstantAlpha: (e * 255.0).round() as u8,
+            AlphaFormat: AC_SRC_ALPHA as u8,
+        };
+        unsafe {
+            let _ = UpdateLayeredWindow(
+                self.drawer_hwnd,
+                None,
+                Some(&pt),
+                Some(&size),
+                Some(sf.dc),
+                Some(&src),
+                COLORREF(0),
+                Some(&blend),
+                ULW_ALPHA,
+            );
+        }
+    }
+
+    fn set_drawer_rows(&mut self, rows: Vec<ListRow>, actions: Vec<Option<PanelCmd>>, detail: String) {
+        self.dr.rows = rows;
+        self.dr.actions = actions;
+        self.dr.header_detail = detail;
+        if self.dr.hover.is_some_and(|h| h >= self.dr.rows.len()) {
+            self.dr.hover = None;
+        }
+        self.layout_drawer();
+        self.drawer_redraw();
+    }
+
+    fn open_drawer(&mut self, kind: DrawerKind, rows: Vec<ListRow>, actions: Vec<Option<PanelCmd>>, detail: String) {
+        let switching = self.dr.open && self.dr.kind != kind;
+        self.dr.kind = kind;
+        self.dr.scroll = 0;
+        self.set_drawer_rows(rows, actions, detail);
+        if !self.dr.open || switching {
+            self.dr.open = true;
+            if switching {
+                self.dr.anim.value = 0.0;
+            }
+            unsafe {
+                let _ = ShowWindow(self.drawer_hwnd, SW_SHOWNOACTIVATE);
+            }
+            self.dr.anim.go(1.0, 0.22);
+            self.start_anim_timer();
+            if self.hook.is_none() {
+                self.hook = unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(ll_mouse), Some(self.hinst), 0) }.ok();
+            }
+        }
+        self.redraw();
+        self.update_visibility();
+    }
+
+    fn close_drawer(&mut self) {
+        if let Some(h) = self.hook.take() {
+            unsafe {
+                let _ = UnhookWindowsHookEx(h);
+            }
+        }
+        if !self.dr.open {
+            return;
+        }
+        self.dr.open = false;
+        self.dr.hover = None;
+        self.dr.anim.go(0.0, 0.18);
+        self.start_anim_timer();
+        self.grace();
+        if self.anim.value > 0.0 {
+            self.redraw();
+        }
+        self.update_visibility();
+    }
+
+    fn dr_hit(&self, lp: LPARAM) -> Option<usize> {
+        if self.dr.anim.running || !self.dr.open {
+            return None;
+        }
+        let x = (lp.0 & 0xFFFF) as i16 as f32 / self.dr.scale;
+        let y = ((lp.0 >> 16) & 0xFFFF) as i16 as f32 / self.dr.scale;
+        render::list_hit(x, y, self.dr.rows.len(), self.dr.visible, self.dr.scroll, self.dr.opens_up)
+            .filter(|&i| self.dr.rows[i].enabled)
+    }
+
+    fn dr_mouse_move(&mut self, lp: LPARAM) {
+        if !self.dr.tracking {
+            let mut tme = TRACKMOUSEEVENT {
+                cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                dwFlags: TME_LEAVE,
+                hwndTrack: self.drawer_hwnd,
+                dwHoverTime: 0,
+            };
+            unsafe {
+                let _ = TrackMouseEvent(&mut tme);
+            }
+            self.dr.tracking = true;
+        }
+        let h = self.dr_hit(lp);
+        if h != self.dr.hover {
+            self.dr.hover = h;
+            self.drawer_redraw();
+        }
+    }
+
+    fn dr_mouse_leave(&mut self) {
+        self.dr.tracking = false;
+        if self.dr.hover.is_some() {
+            self.dr.hover = None;
+            if self.dr.open {
+                self.drawer_redraw();
+            }
+        }
+    }
+
+    fn dr_mouse_up(&mut self, lp: LPARAM) {
+        let h = self.dr_hit(lp);
+        let pressed = self.dr.pressed.take();
+        if h.is_none() || h != pressed {
+            return;
+        }
+        let i = h.unwrap();
+        let act = self.dr.actions.get(i).cloned().flatten();
+        self.close_drawer();
+        if let Some(a) = act {
+            self.exec_panel(a);
+        }
+    }
+
+    fn dr_wheel(&mut self, wp: WPARAM) {
+        let delta = ((wp.0 >> 16) & 0xFFFF) as i16 as i32;
+        let n = self.dr.rows.len();
+        if n <= self.dr.visible || delta == 0 {
+            return;
+        }
+        let steps = -(delta as f32 / 120.0 * 3.0).round() as i32;
+        let max = (n - self.dr.visible) as i32;
+        let new = (self.dr.scroll as i32 + steps).clamp(0, max) as usize;
+        if new != self.dr.scroll {
+            self.dr.scroll = new;
+            self.dr.hover = None;
+            self.drawer_redraw();
+        }
     }
 
     fn exec_panel(&mut self, cmd: PanelCmd) {
@@ -1292,6 +1604,7 @@ impl App {
     }
 
     fn exec(&mut self, cmd: Cmd) {
+        self.close_drawer();
         let mut changed = true;
         match cmd {
             Cmd::ShowNow => {
@@ -1396,34 +1709,45 @@ unsafe extern "system" fn overlay_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
     }
 }
 
-fn show_panel_menu(hwnd: HWND, kind: usize) {
-    let built = with_app(|a| {
-        let r = a.build_panel_menu(kind);
-        if r.is_some() {
-            a.menu_open = true;
-            a.update_visibility();
+unsafe extern "system" fn drawer_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match msg {
+        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        WM_DPICHANGED => LRESULT(0),
+        WM_MOUSEMOVE => {
+            with_app(|a| a.dr_mouse_move(lp));
+            LRESULT(0)
         }
-        r
-    })
-    .flatten();
-    let Some((menu, cmds, pt, flags)) = built else { return };
-    let id = unsafe {
-        let _ = SetForegroundWindow(hwnd);
-        let r = TrackPopupMenu(menu, flags | TPM_RETURNCMD | TPM_NONOTIFY | TPM_LEFTBUTTON, pt.x, pt.y, None, hwnd, None);
-        let _ = PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0));
-        let _ = DestroyMenu(menu);
-        r.0 as usize
-    };
-    with_app(|a| {
-        a.menu_open = false;
-        a.grace();
-        if id >= CMD_BASE {
-            if let Some(cmd) = cmds.get(id - CMD_BASE).cloned() {
-                a.exec_panel(cmd);
+        WM_MOUSELEAVE_ => {
+            with_app(|a| a.dr_mouse_leave());
+            LRESULT(0)
+        }
+        WM_LBUTTONDOWN => {
+            with_app(|a| a.dr.pressed = a.dr_hit(lp));
+            LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            with_app(|a| a.dr_mouse_up(lp));
+            LRESULT(0)
+        }
+        WM_MOUSEWHEEL => {
+            with_app(|a| a.dr_wheel(wp));
+            LRESULT(0)
+        }
+        WM_SETCURSOR => {
+            let over = with_app(|a| a.dr.hover.is_some()).unwrap_or(false);
+            if over {
+                unsafe {
+                    if let Ok(c) = LoadCursorW(None, IDC_HAND) {
+                        SetCursor(Some(c));
+                    }
+                }
+                LRESULT(1)
+            } else {
+                unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
             }
         }
-        a.update_visibility();
-    });
+        _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
+    }
 }
 
 static TASKBAR_CREATED: OnceLock<u32> = OnceLock::new();
@@ -1474,10 +1798,7 @@ unsafe extern "system" fn ctrl_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             }
             true
         }
-        WM_APP_MENU => {
-            show_panel_menu(hwnd, wp.0);
-            true
-        }
+        WM_APP_CLOSEDRAWER => with_app(|a| a.close_drawer()).is_some(),
         WM_HOTKEY => with_app(|a| a.toggle_now()).is_some(),
         WM_TIMER => match wp.0 {
             TIMER_TICK => with_app(|a| a.tick()).is_some(),
@@ -1567,6 +1888,13 @@ pub fn run() {
             ..Default::default()
         };
         RegisterClassW(&wc2);
+        let wc3 = WNDCLASSW {
+            lpfnWndProc: Some(drawer_proc),
+            hInstance: hinst,
+            lpszClassName: w!("RoonNowPlayingDrawer"),
+            ..Default::default()
+        };
+        RegisterClassW(&wc3);
 
         let Ok(ctrl) = CreateWindowExW(
             WINDOW_EX_STYLE::default(),
@@ -1584,6 +1912,24 @@ pub fn run() {
         ) else {
             return fatal("Fenster konnte nicht erstellt werden.");
         };
+        let Ok(drawer_hwnd) = CreateWindowExW(
+            WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            w!("RoonNowPlayingDrawer"),
+            w!("Roon Now Playing Liste"),
+            WS_POPUP,
+            0,
+            0,
+            1,
+            1,
+            None,
+            None,
+            Some(hinst),
+            None,
+        ) else {
+            return fatal("Listen-Fenster konnte nicht erstellt werden.");
+        };
+        // Das Panel gehört der Liste: ein Fenster liegt immer über seinem Besitzer,
+        // so schiebt sich das Panel über die aufgeklappte Liste.
         let Ok(overlay) = CreateWindowExW(
             WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
             w!("RoonNowPlayingOverlay"),
@@ -1593,7 +1939,7 @@ pub fn run() {
             0,
             1,
             1,
-            None,
+            Some(drawer_hwnd),
             None,
             Some(hinst),
             None,
@@ -1623,9 +1969,32 @@ pub fn run() {
         });
         roon::spawn(notify, req_rx, dir.join("roon-pairing.json"));
 
+        HOOK_WINS.with(|c| c.set([ctrl.0 as isize, overlay.0 as isize, drawer_hwnd.0 as isize]));
         let mut app = App {
             ctrl,
             overlay,
+            drawer_hwnd,
+            hinst,
+            hook: None,
+            dr: Drawer {
+                kind: DrawerKind::Queue,
+                rows: Vec::new(),
+                actions: Vec::new(),
+                header_detail: String::new(),
+                visible: 1,
+                scroll: 0,
+                hover: None,
+                pressed: None,
+                opens_up: true,
+                x: 0,
+                y: 0,
+                scale: 1.0,
+                surface: None,
+                anim: Anim::new(),
+                open: false,
+                tracking: false,
+            },
+            queue_wanted: false,
             icon,
             cfg,
             cfg_path,
@@ -1643,7 +2012,7 @@ pub fn run() {
             auth_hint_shown: false,
             renderer: Renderer::new(fonts),
             surface: None,
-            anim: Anim { from: 0.0, to: 0.0, start: Instant::now(), dur: 0.3, value: 0.0 },
+            anim: Anim::new(),
             place: Placement::default(),
             demo: None,
             ticks: 0,
@@ -1654,9 +2023,7 @@ pub fn run() {
             tray_hover: false,
             tray_miss: 0,
             fast_hide: false,
-            menu_open: false,
             queue_for: None,
-            queue_result: None,
         };
         enable_dark_menus(ctrl);
         app.add_tray();
@@ -1683,7 +2050,10 @@ pub fn run() {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
-        with_app(|a| a.remove_tray());
+        with_app(|a| {
+            a.close_drawer();
+            a.remove_tray();
+        });
         log("Beendet");
     }
 }

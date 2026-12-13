@@ -31,8 +31,10 @@ Bildschirmposition. Es blendet sich entweder nur bei einem neuen Titel ein oder 
 4. Auf dem Panel:
    - **Klick auf die Karte:** Roon in den Vordergrund holen bzw. starten
      (gesucht wird `Roon.exe` unter `%LOCALAPPDATA%\Roon\Application`)
-   - **Listen-Button:** Wiedergabeliste; Klick auf einen Titel spielt ab dort
+   - **Listen-Button:** Wiedergabeliste klappt hinter dem Panel heraus (nach oben bzw. nach unten,
+     wenn das Panel oben sitzt); Klick auf einen Titel spielt ab dort, Mausrad scrollt
    - **Lautsprecher-Button:** Wiedergabegerät (Zone) wählen, dessen Infos das Panel zeigt
+   - Erneuter Klick auf den Button oder ein Klick daneben klappt die Liste wieder zu
    - Solange die Maus über dem Panel ist, bleibt es sichtbar
 
 Einstellungen, Roon-Kopplung und `log.txt` liegen in `%APPDATA%\RoonNowPlayingOverlay`.
