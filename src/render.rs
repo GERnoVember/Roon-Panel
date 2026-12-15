@@ -8,12 +8,12 @@ use tiny_skia::{
 };
 
 /// Fenstergröße in logischen Pixeln (die Karte plus Platz für den Schatten).
-pub const WIN_W: f32 = 480.0;
-pub const WIN_H: f32 = 168.0;
+pub const WIN_W: f32 = 520.0;
+pub const WIN_H: f32 = 190.0;
 pub const CARD_X: f32 = 20.0;
 pub const CARD_Y: f32 = 20.0;
-pub const CARD_W: f32 = 440.0;
-pub const CARD_H: f32 = 128.0;
+pub const CARD_W: f32 = 480.0;
+pub const CARD_H: f32 = 150.0;
 /// Wie weit die Karte beim Ein-/Ausblenden gleitet (logische Pixel).
 pub const SLIDE: f32 = 12.0;
 
@@ -21,21 +21,28 @@ const COVER: f32 = 108.0;
 const PAD: f32 = 10.0;
 const GAP: f32 = 14.0;
 const BTN: f32 = 28.0;
-const BTN_X: f32 = CARD_X + CARD_W - 12.0 - BTN;
-const BTN_QUEUE_Y: f32 = CARD_Y + 38.0;
-const BTN_SOURCE_Y: f32 = CARD_Y + 72.0;
-// kleine Buttons oben rechts
-const TOP_BTN: f32 = 24.0;
-const TOP_Y: f32 = CARD_Y + 8.0;
-const TOP_MON_X: f32 = CARD_X + CARD_W - 12.0 - TOP_BTN;
-const TOP_PIN_X: f32 = TOP_MON_X - 4.0 - TOP_BTN;
-const TOP_TAG_X: f32 = TOP_PIN_X - 4.0 - TOP_BTN;
-/// Titel endet vor den Buttons oben rechts
-const TITLE_R: f32 = TOP_TAG_X - 8.0;
-const TEXT_X: f32 = CARD_X + PAD + COVER + GAP;
-const TEXT_R: f32 = BTN_X - 10.0;
+// Raster: links Anpinnen/Monitor, rechts Wiedergabeliste/Ausgabegerät –
+// jeweils oben bündig mit dem Cover und unten bündig mit dem Cover
+const COL_L_X: f32 = CARD_X + PAD;
+const COVER_X: f32 = COL_L_X + BTN + PAD;
+const COVER_Y: f32 = CARD_Y + PAD;
+const BTN_X: f32 = CARD_X + CARD_W - PAD - BTN;
+const BTN_TOP_Y: f32 = COVER_Y;
+const BTN_BOTTOM_Y: f32 = COVER_Y + COVER - BTN;
+const TEXT_X: f32 = COVER_X + COVER + GAP;
+const TEXT_R: f32 = BTN_X - 12.0;
+// Textzeilen (Grundlinien) und Zeitzeile
+const TITLE_B: f32 = CARD_Y + 30.0;
+const ARTIST_B: f32 = CARD_Y + 49.0;
+const ALBUM_B: f32 = CARD_Y + 66.0;
+const TIME_B: f32 = CARD_Y + 92.0;
+// Sterne mittig unter dem Cover, auf Höhe der Bedienzeile
+const STAR_DX: f32 = 19.0;
+const STAR_R: f32 = 7.5;
+const STAR_X0: f32 = COVER_X + COVER / 2.0 - 2.0 * STAR_DX;
 // Bedienzeile
-const CTL_Y: f32 = CARD_Y + 106.0; // Mitte der Zeile
+const CTL_Y: f32 = CARD_Y + 130.0; // Mitte der Zeile
+const STAR_Y: f32 = CTL_Y;
 const CTL_PREV_X: f32 = TEXT_X + 12.0;
 const CTL_PLAY_X: f32 = TEXT_X + 46.0;
 const CTL_NEXT_X: f32 = TEXT_X + 80.0;
@@ -214,6 +221,45 @@ impl Fonts {
         alpha: f32,
     ) -> f32 {
         let (glyphs, width) = self.layout(text, primary, px, maxw);
+        self.draw_glyphs(pm, glyphs, px, x, baseline, rgb, alpha, None);
+        width
+    }
+
+    /// Lauftext: ganze Zeile, um `offset` nach links verschoben, auf [x, x+maxw]
+    /// beschnitten, mit weichen Rändern.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_scrolled(
+        &self,
+        pm: &mut Pixmap,
+        text: &str,
+        primary: usize,
+        px: f32,
+        x: f32,
+        baseline: f32,
+        maxw: f32,
+        offset: f32,
+        rgb: [u8; 3],
+        alpha: f32,
+    ) {
+        let (glyphs, width) = self.layout(text, primary, px, f32::MAX);
+        let fade = px * 0.9;
+        let fl = if offset > 0.5 { fade } else { 0.0 };
+        let fr = if offset + maxw < width - 0.5 { fade } else { 0.0 };
+        self.draw_glyphs(pm, glyphs, px, x - offset, baseline, rgb, alpha, Some((x, x + maxw, fl, fr)));
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_glyphs(
+        &self,
+        pm: &mut Pixmap,
+        glyphs: Vec<Laid>,
+        px: f32,
+        x: f32,
+        baseline: f32,
+        rgb: [u8; 3],
+        alpha: f32,
+        clip: Option<(f32, f32, f32, f32)>,
+    ) {
         let fonts = self.fonts.borrow();
         let (pw, ph) = (pm.width() as i32, pm.height() as i32);
         let data = pm.data_mut();
@@ -230,8 +276,21 @@ impl Fonts {
                     if px_x < 0 || px_y < 0 || px_x >= pw || px_y >= ph {
                         return;
                     }
+                    let mut edge = 1.0;
+                    if let Some((x0, x1, fl, fr)) = clip {
+                        let fx = px_x as f32 + 0.5;
+                        if fx < x0 || fx > x1 {
+                            return;
+                        }
+                        if fl > 0.0 {
+                            edge *= ((fx - x0) / fl).clamp(0.0, 1.0);
+                        }
+                        if fr > 0.0 {
+                            edge *= ((x1 - fx) / fr).clamp(0.0, 1.0);
+                        }
+                    }
                     // leichte Gamma-Anpassung: helle Schrift auf dunklem Grund wirkt sonst zu dünn
-                    let a = (cov.clamp(0.0, 1.0).powf(0.8) * alpha).clamp(0.0, 1.0);
+                    let a = (cov.clamp(0.0, 1.0).powf(0.8) * alpha * edge).clamp(0.0, 1.0);
                     if a <= 0.0 {
                         return;
                     }
@@ -246,7 +305,6 @@ impl Fonts {
                 });
             }
         }
-        width
     }
 }
 
@@ -330,8 +388,35 @@ pub enum Hit {
     /// automatisch ausblenden an/aus
     Pin,
     Monitor,
-    /// Tags (Test des internen Protokolls)
-    Tags,
+    /// Textzeile 0 = Titel, 1 = Interpret, 2 = Album (für den Lauftext)
+    Line(u8),
+    /// Stern 1–5
+    Star(u8),
+}
+
+/// Lauftext-Versatz (logische Pixel) nach `t` Sekunden Hover bei `overflow` Pixeln Überlänge:
+/// kurz stehen, durchlaufen, am Ende stehen, von vorn.
+pub fn marquee_offset(t: f32, overflow: f32) -> f32 {
+    if overflow <= 0.0 {
+        return 0.0;
+    }
+    const SPEED: f32 = 35.0;
+    const WAIT_START: f32 = 0.9;
+    const WAIT_END: f32 = 1.3;
+    let travel = overflow / SPEED;
+    let tt = t % (WAIT_START + travel + WAIT_END);
+    if tt < WAIT_START {
+        0.0
+    } else if tt < WAIT_START + travel {
+        (tt - WAIT_START) * SPEED
+    } else {
+        overflow
+    }
+}
+
+/// Zusätzlicher Versatz der Textzeilen, wenn keine Zeitzeile angezeigt wird
+pub fn text_offset(has_time_row: bool) -> f32 {
+    if has_time_row { 0.0 } else { 8.0 }
 }
 
 /// Anteil 0..1 auf dem Lautstärkeregler für eine x-Position (logisch).
@@ -340,25 +425,22 @@ pub fn volume_frac(x: f32) -> f32 {
 }
 
 /// Trefferprüfung in logischen Koordinaten (relativ zur Fensterecke).
-pub fn hit_test(x: f32, y: f32) -> Hit {
+pub fn hit_test(x: f32, y: f32, text_off: f32) -> Hit {
     let inside = |rx: f32, ry: f32, w: f32, h: f32| x >= rx && x < rx + w && y >= ry && y < ry + h;
     if !inside(CARD_X, CARD_Y, CARD_W, CARD_H) {
         return Hit::None;
     }
-    if inside(TOP_TAG_X - 2.0, TOP_Y - 2.0, TOP_BTN + 4.0, TOP_BTN + 4.0) {
-        return Hit::Tags;
+    for h in [Hit::Pin, Hit::Monitor, Hit::Queue, Hit::Source] {
+        let (bx, by, bw, bh) = button_rect(h).unwrap();
+        if inside(bx - 3.0, by - 3.0, bw + 6.0, bh + 6.0) {
+            return h;
+        }
     }
-    if inside(TOP_PIN_X - 2.0, TOP_Y - 2.0, TOP_BTN + 4.0, TOP_BTN + 4.0) {
-        return Hit::Pin;
-    }
-    if inside(TOP_MON_X - 2.0, TOP_Y - 2.0, TOP_BTN + 4.0, TOP_BTN + 4.0) {
-        return Hit::Monitor;
-    }
-    if inside(BTN_X - 3.0, BTN_QUEUE_Y - 3.0, BTN + 6.0, BTN + 6.0) {
-        return Hit::Queue;
-    }
-    if inside(BTN_X - 3.0, BTN_SOURCE_Y - 3.0, BTN + 6.0, BTN + 6.0) {
-        return Hit::Source;
+    for k in 0..5u8 {
+        let cx = STAR_X0 + k as f32 * STAR_DX;
+        if inside(cx - STAR_DX / 2.0, STAR_Y - 11.0, STAR_DX, 22.0) {
+            return Hit::Star(k + 1);
+        }
     }
     let row = |cx: f32, r: f32| inside(cx - r, CTL_Y - 14.0, 2.0 * r, 28.0);
     if row(CTL_PREV_X, 15.0) {
@@ -375,6 +457,11 @@ pub fn hit_test(x: f32, y: f32) -> Hit {
     }
     if inside(VOL_X0 - 6.0, CTL_Y - 12.0, VOL_X1 - VOL_X0 + 12.0, 24.0) {
         return Hit::Volume; // bzw. −/+ bei Geräten ohne festen Wert, siehe vol_button_hit
+    }
+    for (i, b) in [TITLE_B, ARTIST_B, ALBUM_B].into_iter().enumerate() {
+        if inside(TEXT_X, b + text_off - 15.0, TEXT_R - TEXT_X, 20.0) {
+            return Hit::Line(i as u8);
+        }
     }
     Hit::Card
 }
@@ -393,13 +480,21 @@ pub fn vol_button_hit(x: f32) -> Hit {
 /// Bildschirmrechteck eines Buttons in logischen Koordinaten (x, y, w, h).
 pub fn button_rect(h: Hit) -> Option<(f32, f32, f32, f32)> {
     match h {
-        Hit::Queue => Some((BTN_X, BTN_QUEUE_Y, BTN, BTN)),
-        Hit::Source => Some((BTN_X, BTN_SOURCE_Y, BTN, BTN)),
-        Hit::Pin => Some((TOP_PIN_X, TOP_Y, TOP_BTN, TOP_BTN)),
-        Hit::Tags => Some((TOP_TAG_X, TOP_Y, TOP_BTN, TOP_BTN)),
-        Hit::Monitor => Some((TOP_MON_X, TOP_Y, TOP_BTN, TOP_BTN)),
+        Hit::Pin => Some((COL_L_X, BTN_TOP_Y, BTN, BTN)),
+        Hit::Monitor => Some((COL_L_X, BTN_BOTTOM_Y, BTN, BTN)),
+        Hit::Queue => Some((BTN_X, BTN_TOP_Y, BTN, BTN)),
+        Hit::Source => Some((BTN_X, BTN_BOTTOM_Y, BTN, BTN)),
         _ => None,
     }
+}
+
+/// Bewertungsanzeige unter dem Cover
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum RatingView {
+    Hidden,
+    Loading,
+    NotInLibrary,
+    Stars(Option<u8>),
 }
 
 pub struct View<'a> {
@@ -420,6 +515,9 @@ pub struct View<'a> {
     pub controls: Option<Controls>,
     /// dauerhaft angezeigt (nicht automatisch ausblenden)
     pub pinned: bool,
+    pub rating: RatingView,
+    /// Lauftext: (Zeile, Sekunden seit Hover-Beginn)
+    pub marquee: Option<(u8, f32)>,
 }
 
 #[derive(Clone, Debug)]
@@ -565,25 +663,17 @@ fn icon_pin(pm: &mut Pixmap, cx: f32, cy: f32, s: f32, pinned: bool, a: u8) {
     }
 }
 
-/// Etikett (Tag)
-fn icon_tag(pm: &mut Pixmap, cx: f32, cy: f32, s: f32, a: u8) {
-    let p = paint(242, 242, 244, a);
+/// Fünfzackiger Stern
+fn star_path(cx: f32, cy: f32, r: f32) -> Option<SkPath> {
     let mut pb = PathBuilder::new();
-    pb.move_to(cx - 7.0 * s, cy - 6.0 * s);
-    pb.line_to(cx + 1.5 * s, cy - 6.0 * s);
-    pb.line_to(cx + 7.5 * s, cy);
-    pb.line_to(cx + 1.5 * s, cy + 6.0 * s);
-    pb.line_to(cx - 7.0 * s, cy + 6.0 * s);
+    for i in 0..10 {
+        let ang = -std::f32::consts::FRAC_PI_2 + i as f32 * std::f32::consts::PI / 5.0;
+        let rr = if i % 2 == 0 { r } else { r * 0.45 };
+        let (x, y) = (cx + rr * ang.cos(), cy + rr * ang.sin());
+        if i == 0 { pb.move_to(x, y) } else { pb.line_to(x, y) }
+    }
     pb.close();
-    if let Some(t) = pb.finish() {
-        let st = Stroke { width: 1.5 * s, line_join: tiny_skia::LineJoin::Round, ..Stroke::default() };
-        pm.stroke_path(&t, &p, &st, Transform::identity(), None);
-    }
-    let mut pb = PathBuilder::new();
-    pb.push_circle(cx - 3.5 * s, cy, 1.4 * s);
-    if let Some(c) = pb.finish() {
-        fill(pm, &c, &p);
-    }
+    pb.finish()
 }
 
 /// Monitor
@@ -689,8 +779,8 @@ impl Renderer {
         pm.stroke_path(&border, &paint(255, 255, 255, ba), &stroke, Transform::identity(), None);
 
         // Cover
-        let cx = ((CARD_X + PAD) * s).round();
-        let cy = ((CARD_Y + PAD) * s).round();
+        let cx = (COVER_X * s).round();
+        let cy = (COVER_Y * s).round();
         let csize = (COVER * s).round();
         let cpath = rrect(cx, cy, csize, csize, 8.0 * s);
         match v.cover {
@@ -733,45 +823,35 @@ impl Renderer {
             }
         }
 
-        // Buttons
-        for h in [Hit::Queue, Hit::Source] {
+        // Buttons: links Anpinnen/Monitor, rechts Wiedergabeliste/Ausgabegerät
+        for h in [Hit::Pin, Hit::Monitor, Hit::Queue, Hit::Source] {
             let (bx, by, bw, bh) = button_rect(h).unwrap();
-            let hovered = v.hover == h || v.active == h;
-            if hovered {
-                fill(&mut pm, &rrect(bx * s, by * s, bw * s, bh * s, 7.0 * s), &paint(255, 255, 255, 32));
+            let pinned_lit = h == Hit::Pin && v.pinned;
+            let lit = v.hover == h || v.active == h;
+            if lit || pinned_lit {
+                let a = if lit { 32 } else { 22 };
+                fill(&mut pm, &rrect(bx * s, by * s, bw * s, bh * s, 7.0 * s), &paint(255, 255, 255, a));
             }
-            let a = if hovered { 255 } else { 150 };
+            let a = if lit { 255 } else if pinned_lit { 230 } else { 150 };
             let (icx, icy) = ((bx + bw / 2.0) * s, (by + bh / 2.0) * s);
             match h {
+                Hit::Pin => icon_pin(&mut pm, icx, icy, s, v.pinned, a),
+                Hit::Monitor => icon_monitor(&mut pm, icx, icy, s, a),
                 Hit::Queue => icon_queue(&mut pm, icx, icy, s, a),
                 _ => icon_source(&mut pm, icx, icy, s, a),
             }
         }
 
-        // Oben rechts: Anpinnen, Monitor
-        for h in [Hit::Tags, Hit::Pin, Hit::Monitor] {
-            let (bx, by, bw, bh) = button_rect(h).unwrap();
-            let lit = v.hover == h || v.active == h || (h == Hit::Pin && v.pinned);
-            if lit {
-                let a = if v.hover == h { 40 } else { 24 };
-                fill(&mut pm, &rrect(bx * s, by * s, bw * s, bh * s, 6.0 * s), &paint(255, 255, 255, a));
-            }
-            let a = if v.hover == h || v.active == h { 255 } else if h == Hit::Pin && v.pinned { 230 } else { 140 };
-            let (icx, icy) = ((bx + bw / 2.0) * s, (by + bh / 2.0) * s);
-            match h {
-                Hit::Pin => icon_pin(&mut pm, icx, icy, s, v.pinned, a),
-                Hit::Tags => icon_tag(&mut pm, icx, icy, s, a),
-                _ => icon_monitor(&mut pm, icx, icy, s, a),
-            }
-        }
+        // Sterne unter dem Cover
+        self.draw_rating(&mut pm, v.rating, v.hover, s);
 
         // Text
         let tx = TEXT_X * s;
         let maxw = (TEXT_R - TEXT_X) * s;
         let has_row = v.show_progress && (v.length.is_some() || v.elapsed.is_some());
-        let off = if has_row { 0.0 } else { 8.0 };
-        let base_title = (46.0 + off) * s;
-        let (mut title_x, mut title_w) = (tx, (TITLE_R - TEXT_X) * s);
+        let off = text_offset(has_row);
+        let base_title = (TITLE_B + off) * s;
+        let (mut title_x, mut title_w) = (tx, maxw);
         if v.paused {
             let bar_h = 10.0 * s;
             let top = base_title - 11.0 * s;
@@ -785,15 +865,30 @@ impl Renderer {
         }
         let fg = [242, 242, 244];
         if let Some(f) = &self.fonts {
-            f.draw(&mut pm, v.title, 1, 15.0 * s, title_x, base_title, title_w, fg, 1.0);
-            f.draw(&mut pm, v.artist, 0, 13.0 * s, tx, (65.0 + off) * s, maxw, fg, 0.85);
-            f.draw(&mut pm, v.album, 0, 12.0 * s, tx, (82.0 + off) * s, maxw, fg, 0.55);
+            let lines: [(&str, usize, f32, f32, f32, f32, f32); 3] = [
+                (v.title, 1, 15.0, title_x, base_title, title_w, 1.0),
+                (v.artist, 0, 13.0, tx, (ARTIST_B + off) * s, maxw, 0.85),
+                (v.album, 0, 12.0, tx, (ALBUM_B + off) * s, maxw, 0.55),
+            ];
+            for (i, (text, font, size, x, base, w, alpha)) in lines.into_iter().enumerate() {
+                let px = size * s;
+                let overflow = f.measure(text, font, px) - w;
+                match v.marquee {
+                    Some((line, t)) if line as usize == i && overflow > 0.0 => {
+                        let offset = marquee_offset(t, overflow / s) * s;
+                        f.draw_scrolled(&mut pm, text, font, px, x, base, w, offset, fg, alpha);
+                    }
+                    _ => {
+                        f.draw(&mut pm, text, font, px, x, base, w, fg, alpha);
+                    }
+                }
+            }
         }
 
         // Zeitzeile: Position | Balken | Länge
         if has_row {
             let tpx = 11.0 * s;
-            let base = 103.0 * s;
+            let base = TIME_B * s;
             let elapsed = v.elapsed.unwrap_or(0.0).max(0.0);
             let el_txt = crate::model::fmt_time(match v.length {
                 Some(l) => elapsed.min(l),
@@ -832,6 +927,60 @@ impl Renderer {
         }
         let _ = Color::TRANSPARENT;
         pm
+    }
+
+    /// Überlänge (logische Pixel) einer Textzeile; > 0 heißt: Lauftext möglich
+    pub fn line_overflow(&self, v: &View, line: u8) -> f32 {
+        let Some(f) = &self.fonts else { return 0.0 };
+        let maxw = TEXT_R - TEXT_X;
+        let (text, font, size, w) = match line {
+            0 => (v.title, 1, 15.0, maxw - if v.paused { 14.0 } else { 0.0 }),
+            1 => (v.artist, 0, 13.0, maxw),
+            _ => (v.album, 0, 12.0, maxw),
+        };
+        // in großer Auflösung messen, damit Rundung keine Rolle spielt
+        f.measure(text, font, size * 4.0) / 4.0 - w
+    }
+
+    fn draw_rating(&self, pm: &mut Pixmap, r: RatingView, hover: Hit, s: f32) {
+        let cy = STAR_Y * s;
+        match r {
+            RatingView::Hidden => {}
+            RatingView::NotInLibrary => {
+                if let Some(f) = &self.fonts {
+                    let t = "nicht in Bibliothek";
+                    let px = 10.5 * s;
+                    let w = f.measure(t, 0, px);
+                    let cx = (COVER_X + COVER / 2.0) * s;
+                    f.draw(pm, t, 0, px, cx - w / 2.0, cy + 3.5 * s, f32::MAX, [242, 242, 244], 0.45);
+                }
+            }
+            RatingView::Loading | RatingView::Stars(_) => {
+                let current = if let RatingView::Stars(Some(n)) = r { n } else { 0 };
+                let preview = match (r, hover) {
+                    (RatingView::Stars(_), Hit::Star(k)) => Some(k),
+                    _ => None,
+                };
+                for k in 1..=5u8 {
+                    let Some(path) = star_path((STAR_X0 + (k - 1) as f32 * STAR_DX) * s, cy, STAR_R * s) else { continue };
+                    let filled = match preview {
+                        Some(p) => k <= p,
+                        None => k <= current,
+                    };
+                    if r == RatingView::Loading {
+                        let st = Stroke { width: 1.1 * s, line_join: tiny_skia::LineJoin::Round, ..Stroke::default() };
+                        pm.stroke_path(&path, &paint(242, 242, 244, 45), &st, Transform::identity(), None);
+                    } else if filled {
+                        let a = if preview.is_some() { 255 } else { 235 };
+                        fill(pm, &path, &paint(242, 242, 244, a));
+                    } else {
+                        let a = if preview.is_some() { 140 } else { 95 };
+                        let st = Stroke { width: 1.2 * s, line_join: tiny_skia::LineJoin::Round, ..Stroke::default() };
+                        pm.stroke_path(&path, &paint(242, 242, 244, a), &st, Transform::identity(), None);
+                    }
+                }
+            }
+        }
     }
 
     fn draw_controls(&self, pm: &mut Pixmap, c: &Controls, hover: Hit, s: f32) {

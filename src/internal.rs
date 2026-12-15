@@ -1241,3 +1241,230 @@ pub fn write_test(host: &str, core_id: &str, zone_hex: &str, log: impl Fn(&str) 
     log("intern: Schreibtest fertig, trenne");
     Ok(out)
 }
+
+// ---------------------------------------------------------------- Bewertung (Sterne als Tags)
+
+/// Tags heißen „Rating: 1“ … „Rating: 5“
+pub const RATING_PREFIX: &str = "Rating: ";
+
+pub fn rating_tag_name(stars: u8) -> String {
+    format!("{RATING_PREFIX}{stars}")
+}
+
+pub fn parse_rating(tag_name: &str) -> Option<u8> {
+    let n: u8 = tag_name.trim().strip_prefix(RATING_PREFIX)?.trim().parse().ok()?;
+    (1..=5).contains(&n).then_some(n)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RatingState {
+    /// Titel liegt nicht in der Bibliothek – keine Bewertung möglich
+    NotInLibrary,
+    /// Bewertung (None = keine)
+    Rated(Option<u8>),
+}
+
+/// Was das Panel gerade anzeigt – zum Abgleich, damit nie der falsche Titel bewertet wird
+#[derive(Clone, Debug)]
+pub struct Expect {
+    pub title: String,
+    pub length: Option<f64>,
+}
+
+fn same_track(t: &Obj, e: &Expect) -> bool {
+    let title = t.str_field("Title").unwrap_or("").trim().to_lowercase();
+    let want = e.title.trim().to_lowercase();
+    // Der Titel muss passen; ist eine Länge bekannt, muss auch sie passen.
+    let title_ok = !want.is_empty() && !title.is_empty() && (title == want || title.contains(&want) || want.contains(&title));
+    let len_ok = match (val_int(t.field("LengthSeconds")), e.length) {
+        (Some(a), Some(b)) => (a as f64 - b).abs() <= 1.5,
+        _ => true,
+    };
+    title_ok && len_ok
+}
+
+struct Ctx {
+    s: Session,
+    library: u64,
+    profile: u64,
+    /// Bibliotheksobjekt des Titels (None = nicht in der Bibliothek)
+    target: Option<u64>,
+}
+
+/// Verbinden und den laufenden Titel der Zone auf sein Bibliotheksobjekt abbilden.
+/// Fügt NIEMALS etwas zur Bibliothek hinzu.
+fn open_track(host: &str, core_id: &str, zone_hex: &str, expect: &Expect, log: impl Fn(&str) + Send + Clone + 'static) -> Result<Ctx, String> {
+    let mut s = Session::connect(host, core_id, Box::new(log.clone()))?;
+    s.get_root()?;
+    s.pump_until(Duration::from_secs(12), |s| {
+        !s.graph.find_type("Library").is_empty() && !s.graph.find_type("Profile").is_empty()
+    })?;
+    let library = s.graph.find_type("Library").first().map(|x| x.0).ok_or("keine Library")?;
+    let profile = s.graph.find_type("Profile").first().map(|x| x.0).ok_or("kein Profil")?;
+    if !s.pump_until(Duration::from_secs(6), |s| s.now_track(zone_hex).is_some())? {
+        return Err("laufender Titel nicht gefunden".into());
+    }
+    let t = s.now_track(zone_hex).expect("geprüft");
+    let obj = s.graph.objects.get(&t.oid).cloned().ok_or("Titelobjekt fehlt")?;
+    if !same_track(&obj, expect) {
+        log(&format!("intern: anderer Titel läuft ({:?} statt {:?}) – nichts getan", t.title, expect.title));
+        return Err("anderer Titel läuft".into());
+    }
+    let Some(lib_id) = t.library_track_id else {
+        return Ok(Ctx { s, library, profile, target: None });
+    };
+    let target = if Some(lib_id) == t.track_id {
+        t.oid
+    } else {
+        let mut args = Vec::new();
+        write_flex_long(&mut args, lib_id as u64);
+        let res = s.call(library, SIG_GET_TRACK_LITE, &args)?;
+        if !res.ok() {
+            return Err(format!("GetTrackLite: {}", res.status));
+        }
+        let oid = match s.decode_return(&res.payload) {
+            Some(Val::Ref(o)) => o,
+            other => return Err(format!("GetTrackLite: unerwartete Rückgabe {other:?}")),
+        };
+        s.pump_until(Duration::from_secs(5), |s| s.graph.objects.get(&oid).is_some_and(|o| o.populated))?;
+        oid
+    };
+    Ok(Ctx { s, library, profile, target: Some(target) })
+}
+
+impl Session {
+    /// Tags eines Titels (über sein Feld „Tags“): (Objekt-ID, Name)
+    fn track_tags(&mut self, track: u64) -> Result<Vec<(u64, String)>, String> {
+        let Some(list) = val_ref(self.graph.objects.get(&track).and_then(|t| t.field("Tags"))) else {
+            return Ok(Vec::new()); // Feld fehlt: keine Tags
+        };
+        self.pump_until(Duration::from_secs(4), |s| s.graph.objects.get(&list).is_some_and(|o| o.populated))?;
+        let refs: Vec<u64> = self.list_items(list).iter().filter_map(|v| val_ref(Some(v))).collect();
+        self.pump_until(Duration::from_secs(4), |s| refs.iter().all(|o| s.graph.objects.get(o).is_some_and(|x| x.populated)))?;
+        Ok(refs
+            .iter()
+            .filter_map(|o| Some((*o, self.graph.objects.get(o)?.str_field("Name")?.to_string())))
+            .collect())
+    }
+
+    fn edit_tag_tracks(&mut self, library: u64, tag: u64, track: u64, add: bool) -> Result<(), String> {
+        let field = if add { "AddTracks" } else { "RemoveTracks" };
+        let explicit = self.inline_struct(EDIT_EXPLICIT_TAG_PARAMS, &[(field, ref_list(&[track]))])?;
+        let params = self.inline_struct(EDIT_TAG_PARAMS, &[("EditExplicitTag", explicit)])?;
+        let mut args = Vec::new();
+        write_flex_long(&mut args, tag);
+        args.extend_from_slice(&params);
+        let res = self.call(library, SIG_EDIT_TAG, &args)?;
+        if !res.ok() {
+            return Err(format!("EditTag: {}", res.status));
+        }
+        Ok(())
+    }
+
+    fn create_tag(&mut self, library: u64, profile: u64, name: &str) -> Result<u64, String> {
+        let mut n = Vec::new();
+        write_string(&mut n, name);
+        let mut prof = Vec::new();
+        write_flex_long(&mut prof, profile);
+        let params = self.inline_struct(CREATE_TAG_PARAMS, &[("Name", n), ("Profile", prof), ("AllowDuplicateName", vec![0])])?;
+        let res = self.call(library, SIG_CREATE_TAG, &params)?;
+        if !res.ok() {
+            return Err(format!("CreateTag: {}", res.status));
+        }
+        // Rückgabe: CreateTagResult { NewTag = #oid }
+        let new_tag = match self.decode_return(&res.payload) {
+            Some(Val::Ref(oid)) => {
+                self.pump_until(Duration::from_secs(3), |s| s.graph.objects.get(&oid).is_some_and(|o| o.populated))?;
+                self.graph.objects.get(&oid).and_then(|o| val_ref(o.field("NewTag")))
+            }
+            Some(Val::Inline(_, f)) => f.iter().find(|(k, _)| k.ends_with("::NewTag")).and_then(|(_, v)| val_ref(Some(v))),
+            _ => None,
+        };
+        match new_tag {
+            Some(t) => Ok(t),
+            None => {
+                // Notfalls über die Tag-Liste suchen
+                self.all_tags(library, self.graph.find_type("Profile").first().map(|x| x.0).unwrap_or(profile))?
+                    .into_iter()
+                    .find(|(_, n)| n == name)
+                    .map(|x| x.0)
+                    .ok_or_else(|| format!("Tag „{name}“ nach dem Anlegen nicht gefunden"))
+            }
+        }
+    }
+}
+
+fn rating_of(tags: &[(u64, String)]) -> Option<u8> {
+    tags.iter().filter_map(|(_, n)| parse_rating(n)).max()
+}
+
+/// Liest die Bewertung des laufenden Titels. Nur lesend.
+pub fn read_rating(host: &str, core_id: &str, zone_hex: &str, expect: &Expect, log: impl Fn(&str) + Send + Clone + 'static) -> Result<RatingState, String> {
+    let mut c = open_track(host, core_id, zone_hex, expect, log.clone())?;
+    let Some(target) = c.target else {
+        return Ok(RatingState::NotInLibrary);
+    };
+    let tags = c.s.track_tags(target)?;
+    let r = rating_of(&tags);
+    log(&format!("intern: Bewertung „{}“: {:?} (Tags: {:?})", expect.title, r, tags.iter().map(|t| &t.1).collect::<Vec<_>>()));
+    Ok(RatingState::Rated(r))
+}
+
+/// Setzt (Some) oder entfernt (None) die Bewertung des laufenden Titels.
+/// Legt fehlende „Rating: k“-Tags an; fügt NIEMALS etwas zur Bibliothek hinzu.
+pub fn set_rating(host: &str, core_id: &str, zone_hex: &str, expect: &Expect, stars: Option<u8>, log: impl Fn(&str) + Send + Clone + 'static) -> Result<RatingState, String> {
+    let mut c = open_track(host, core_id, zone_hex, expect, log.clone())?;
+    let Some(target) = c.target else {
+        log("intern: nicht in der Bibliothek – Bewertung nicht gesetzt");
+        return Ok(RatingState::NotInLibrary);
+    };
+    let (library, profile) = (c.library, c.profile);
+    let before = c.s.track_tags(target)?;
+    let old: Vec<(u64, String)> = before.iter().filter(|(_, n)| parse_rating(n).is_some()).cloned().collect();
+
+    let mut changed = false;
+    if let Some(k) = stars {
+        let name = rating_tag_name(k);
+        if !old.iter().any(|(_, n)| parse_rating(n) == Some(k)) {
+            changed = true;
+            let tag = match c.s.all_tags(library, profile)?.into_iter().find(|(_, n)| *n == name) {
+                Some((oid, _)) => oid,
+                None => {
+                    log(&format!("intern: lege Tag „{name}“ an"));
+                    c.s.create_tag(library, profile, &name)?
+                }
+            };
+            c.s.edit_tag_tracks(library, tag, target, true)?;
+        }
+    }
+    for (tag, n) in &old {
+        if parse_rating(n) != stars {
+            changed = true;
+            c.s.edit_tag_tracks(library, *tag, target, false)?;
+        }
+    }
+    if !changed {
+        return Ok(RatingState::Rated(rating_of(&before)));
+    }
+    // Zurücklesen: das Feld „Tags“ zeigt nach der Änderung auf eine neue Liste
+    let list_before = val_ref(c.s.graph.objects.get(&target).and_then(|t| t.field("Tags")));
+    c.s.pump_until(Duration::from_secs(3), |s| {
+        val_ref(s.graph.objects.get(&target).and_then(|t| t.field("Tags"))) != list_before
+    })?;
+    let after = rating_of(&c.s.track_tags(target)?);
+    log(&format!("intern: Bewertung „{}“: {:?} → {:?}", expect.title, rating_of(&before), after));
+    Ok(RatingState::Rated(after))
+}
+
+#[cfg(test)]
+mod rating_tests {
+    use super::*;
+    #[test]
+    fn parse() {
+        assert_eq!(parse_rating("Rating: 4"), Some(4));
+        assert_eq!(parse_rating("Rating: 0"), None);
+        assert_eq!(parse_rating("Rating: 6"), None);
+        assert_eq!(parse_rating("Panel-Test"), None);
+        assert_eq!(rating_tag_name(3), "Rating: 3");
+    }
+}

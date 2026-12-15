@@ -3,7 +3,8 @@ use crate::roon;
 use roon_nowplaying::config::{Config, Corner, Mode};
 use roon_nowplaying::demo::{self, DEMO_ZONE_ID, Demo};
 use roon_nowplaying::model::{Ctl, Msg, OutputVol, PlayState, QueueEntry, Req, VolKind, ZoneInfo, fmt_time};
-use roon_nowplaying::render::{self, Controls, Fonts, Hit, ListRow, ListView, Mark, Renderer, SLIDE, View, VolView};
+use roon_nowplaying::internal::{Expect, RatingState};
+use roon_nowplaying::render::{self, Controls, Fonts, Hit, ListRow, ListView, Mark, RatingView, Renderer, SLIDE, View, VolView};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
@@ -34,6 +35,7 @@ const WM_MOUSELEAVE_: u32 = 0x02A3;
 const NIN_KEYSELECT_: u32 = WM_USER + 1;
 const TIMER_TICK: usize = 1;
 const TIMER_ANIM: usize = 2;
+const TIMER_MARQUEE: usize = 3;
 const HOTKEY_ID: i32 = 1;
 const CMD_BASE: usize = 1000;
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -475,7 +477,6 @@ enum DrawerKind {
     Queue,
     Zones,
     Monitors,
-    Tags,
 }
 
 /// Aufklappliste (Wiedergabeliste bzw. Wiedergabegeräte)
@@ -523,7 +524,6 @@ enum Cmd {
 
 #[derive(Clone)]
 enum PanelCmd {
-    TagWriteTest,
     Monitor(Option<String>),
     Play(String, u64),
     DemoJump(u64),
@@ -538,7 +538,14 @@ struct App {
     hook: Option<HHOOK>,
     dr: Drawer,
     queue_wanted: bool,
-    tags_loading: bool,
+    /// Bewertung des angezeigten Titels
+    rating_view: RatingView,
+    rating_read: Option<Instant>,
+    rating_busy: bool,
+    demo_ratings: HashMap<String, u8>,
+    /// Überlänge der drei Textzeilen (für den Lauftext)
+    line_overflow: [f32; 3],
+    marquee: Option<(u8, Instant)>,
     /// Regler wird gezogen (Anteil 0..1)
     vol_drag: Option<f32>,
     /// nach dem Loslassen kurz den gezogenen Wert zeigen, bis Roon nachzieht
@@ -677,6 +684,11 @@ impl App {
             if self.dr.open && self.dr.kind == DrawerKind::Queue {
                 self.request_queue(); // neuer Titel → Liste neu laden
             }
+            // Bewertung des neuen Titels laden
+            self.marquee = None;
+            self.rating_busy = false;
+            self.rating_view = if is_track && self.demo.is_none() { RatingView::Loading } else { RatingView::Hidden };
+            self.request_rating();
         }
         if self.dr.open && self.dr.kind == DrawerKind::Zones {
             let (rows, actions) = self.zone_rows();
@@ -791,8 +803,13 @@ impl App {
                     active: self.active_button(),
                     controls: Some(self.controls_view(&e.z)),
                     pinned: self.cfg.mode == Mode::Persistent,
+                    rating: self.rating_view,
+                    marquee: self.marquee.map(|(l, t0)| (l, t0.elapsed().as_secs_f32())),
                 };
-                self.renderer.render(&view, s)
+                let ov = [0u8, 1, 2].map(|l| self.renderer.line_overflow(&view, l));
+                let pm = self.renderer.render(&view, s);
+                self.line_overflow = ov;
+                pm
             }
             None => {
                 let view = View {
@@ -808,6 +825,8 @@ impl App {
                     active: self.active_button(),
                     controls: None,
                     pinned: self.cfg.mode == Mode::Persistent,
+                    rating: RatingView::Hidden,
+                    marquee: None,
                 };
                 self.renderer.render(&view, s)
             }
@@ -867,6 +886,10 @@ impl App {
         }
         if target > 0.0 && self.anim.value <= 0.0 {
             self.anim.value = 0.0;
+            let stale = self.rating_read.is_none_or(|t| t.elapsed() > Duration::from_secs(20));
+            if stale && !self.rating_busy && matches!(self.rating_view, RatingView::Stars(_) | RatingView::NotInLibrary) {
+                self.request_rating();
+            }
             self.redraw();
             unsafe {
                 let _ = ShowWindow(self.overlay, SW_SHOWNOACTIVATE);
@@ -990,8 +1013,7 @@ impl App {
                     e.seek_at = Instant::now();
                 }
             }
-            Msg::Tags(res) => self.on_tags(res),
-            Msg::TagWrite(res) => self.on_tag_write(res),
+            Msg::Rating(key, res) => self.on_rating(key, res),
             Msg::Queue(zone, res) => {
                 if self.queue_for.as_deref() == Some(zone.as_str()) {
                     self.on_queue(res);
@@ -1094,10 +1116,14 @@ impl App {
 
     fn hit_at(&self, lp: LPARAM) -> Hit {
         let (x, y) = self.lp_logical(lp);
-        let h = render::hit_test(x, y);
         let zone = self.current_entry().filter(|e| e.z.track.is_some()).map(|e| &e.z);
+        let has_row = self.cfg.show_progress
+            && zone.and_then(|z| z.track.as_ref()).is_some_and(|t| t.length.is_some())
+            || self.cfg.show_progress && zone.is_some_and(|z| z.seek.is_some());
+        let h = render::hit_test(x, y, render::text_offset(has_row));
         match h {
             Hit::Prev | Hit::PlayPause | Hit::Next if zone.is_none() => Hit::Card,
+            Hit::Star(_) if !matches!(self.rating_view, RatingView::Stars(_)) || self.rating_busy => Hit::Card,
             Hit::Mute | Hit::Volume => match zone.and_then(|z| z.outputs.first()) {
                 None => Hit::Card,
                 Some(o) if h == Hit::Volume && o.kind == VolKind::Incremental => render::vol_button_hit(x),
@@ -1260,6 +1286,7 @@ impl App {
         let h = self.hit_at(lp);
         if h != self.hover {
             self.hover = h;
+            self.update_marquee();
             self.redraw();
             self.update_visibility();
         }
@@ -1279,6 +1306,7 @@ impl App {
         self.tracking = false;
         if self.hover != Hit::None {
             self.hover = Hit::None;
+            self.update_marquee();
             self.grace();
             self.redraw();
             self.update_visibility();
@@ -1307,7 +1335,8 @@ impl App {
             return;
         }
         match h {
-            Hit::Card => {
+            Hit::Star(k) => self.set_rating(k),
+            Hit::Card | Hit::Line(_) => {
                 self.close_drawer();
                 if !bring_roon() {
                     self.balloon("Roon nicht gefunden", "Roon läuft nicht und wurde nicht am Standardort gefunden.");
@@ -1330,13 +1359,6 @@ impl App {
                 }
             }
             Hit::Pin => self.toggle_pin(),
-            Hit::Tags => {
-                if self.dr.open && self.dr.kind == DrawerKind::Tags {
-                    self.close_drawer();
-                } else {
-                    self.request_tags();
-                }
-            }
             Hit::Monitor => {
                 if self.dr.open && self.dr.kind == DrawerKind::Monitors {
                     self.close_drawer();
@@ -1425,86 +1447,96 @@ impl App {
         }
     }
 
-    fn info_row(text: &str) -> ListRow {
-        ListRow { text: text.into(), detail: String::new(), marked: false, enabled: false }
-    }
+    // ------------------------------------------------ Bewertung
 
-    /// Tags über das interne Protokoll lesen (Lesetest)
-    fn request_tags(&mut self) {
+    fn request_rating(&mut self) {
+        let Some(e) = self.current_entry() else {
+            self.rating_view = RatingView::Hidden;
+            return;
+        };
+        let (Some(t), Some(key)) = (e.z.track.clone(), e.z.track_key()) else {
+            self.rating_view = RatingView::Hidden;
+            return;
+        };
         if self.demo.is_some() {
-            self.on_tags(Ok(vec![("★ 4,5".into(), Some(12)), ("★ 5".into(), Some(3)), ("Abendmusik".into(), Some(40))]));
+            self.rating_view = RatingView::Stars(self.demo_ratings.get(&key).copied());
             return;
         }
-        if !self.tags_loading {
-            self.tags_loading = true;
-            let _ = self.req_tx.send(Req::Tags);
-        }
-        self.open_drawer(DrawerKind::Tags, vec![Self::info_row("Lese Tags über das interne Protokoll …")], vec![None], String::new());
+        let zone = e.z.id.clone();
+        self.rating_read = Some(Instant::now());
+        let _ = self.req_tx.send(Req::ReadRating { zone, key, expect: Expect { title: t.title, length: t.length } });
     }
 
-    fn on_tags(&mut self, res: Result<Vec<(String, Option<i64>)>, String>) {
-        self.tags_loading = false;
-        let (rows, detail) = match res {
-            Ok(tags) if tags.is_empty() => (vec![Self::info_row("Verbunden – aber keine Tags vorhanden")], String::new()),
-            Ok(tags) => {
-                let n = tags.len();
-                let rows = tags
-                    .into_iter()
-                    .map(|(name, count)| ListRow {
-                        text: name,
-                        detail: count.map(|c| c.to_string()).unwrap_or_default(),
-                        marked: false,
-                        enabled: true,
-                    })
-                    .collect();
-                (rows, format!("{n} Tags"))
-            }
-            Err(e) => (
-                vec![
-                    Self::info_row("Lesen fehlgeschlagen:"),
-                    Self::info_row(&e),
-                    Self::info_row("Details stehen in log.txt"),
-                ],
-                String::new(),
-            ),
-        };
-        let mut actions = vec![None; rows.len()];
-        let mut rows = rows;
-        // Schreibtest anbieten (nur mit echter Zone)
-        if self.demo.is_none() && self.current.is_some() {
-            rows.insert(0, ListRow {
-                text: format!("Schreibtest: laufenden Titel mit „{}“ taggen", roon_nowplaying::internal::TEST_TAG),
-                detail: "nur Bibliothek".into(),
-                marked: false,
-                enabled: true,
-            });
-            actions.insert(0, Some(PanelCmd::TagWriteTest));
+    fn set_rating(&mut self, k: u8) {
+        let RatingView::Stars(cur) = self.rating_view else { return };
+        if self.rating_busy {
+            return;
         }
-        self.show_tag_rows(rows, actions, detail);
-    }
-
-    fn show_tag_rows(&mut self, rows: Vec<ListRow>, actions: Vec<Option<PanelCmd>>, detail: String) {
-        if self.dr.open && self.dr.kind == DrawerKind::Tags {
-            self.set_drawer_rows(rows, actions, detail);
+        let new = if cur == Some(k) { None } else { Some(k) };
+        let Some(e) = self.current_entry() else { return };
+        let (Some(t), Some(key)) = (e.z.track.clone(), e.z.track_key()) else { return };
+        let zone = e.z.id.clone();
+        self.rating_view = RatingView::Stars(new);
+        if self.demo.is_some() {
+            match new {
+                Some(n) => self.demo_ratings.insert(key, n),
+                None => self.demo_ratings.remove(&key),
+            };
         } else {
-            self.open_drawer(DrawerKind::Tags, rows, actions, detail);
+            self.rating_busy = true;
+            let _ = self.req_tx.send(Req::SetRating { zone, key, expect: Expect { title: t.title, length: t.length }, stars: new });
+        }
+        self.redraw();
+    }
+
+    fn on_rating(&mut self, key: String, res: Result<RatingState, String>) {
+        if self.shown_key.as_deref() != Some(key.as_str()) {
+            return; // Antwort zu einem älteren Titel
+        }
+        let was_busy = std::mem::take(&mut self.rating_busy);
+        match res {
+            Ok(RatingState::NotInLibrary) => self.rating_view = RatingView::NotInLibrary,
+            Ok(RatingState::Rated(r)) => self.rating_view = RatingView::Stars(r),
+            Err(_) if was_busy => {
+                // Setzen fehlgeschlagen: echten Stand neu lesen
+                self.rating_view = RatingView::Loading;
+                self.request_rating();
+            }
+            Err(_) => self.rating_view = RatingView::Hidden,
+        }
+        if self.anim.value > 0.0 {
+            self.redraw();
         }
     }
 
-    fn on_tag_write(&mut self, res: Result<Vec<String>, String>) {
-        let rows: Vec<ListRow> = match res {
-            Ok(lines) => lines
-                .into_iter()
-                .map(|l| ListRow { text: l, detail: String::new(), marked: false, enabled: true })
-                .collect(),
-            Err(e) => vec![
-                Self::info_row("Schreibtest fehlgeschlagen:"),
-                Self::info_row(&e),
-                Self::info_row("Details stehen in log.txt"),
-            ],
+    // ------------------------------------------------ Lauftext
+
+    fn update_marquee(&mut self) {
+        let want = match self.hover {
+            Hit::Line(i) if self.line_overflow[i as usize] > 0.5 => Some(i),
+            _ => None,
         };
-        let actions = vec![None; rows.len()];
-        self.show_tag_rows(rows, actions, "Schreibtest".into());
+        if want == self.marquee.map(|m| m.0) {
+            return;
+        }
+        self.marquee = want.map(|i| (i, Instant::now()));
+        unsafe {
+            if want.is_some() {
+                SetTimer(Some(self.ctrl), TIMER_MARQUEE, 33, None);
+            } else {
+                let _ = KillTimer(Some(self.ctrl), TIMER_MARQUEE);
+            }
+        }
+    }
+
+    fn marquee_step(&mut self) {
+        if self.marquee.is_none() || self.anim.value <= 0.0 {
+            self.marquee = None;
+            unsafe {
+                let _ = KillTimer(Some(self.ctrl), TIMER_MARQUEE);
+            }
+        }
+        self.redraw();
     }
 
     /// Automatisch ausblenden an/aus
@@ -1592,7 +1624,6 @@ impl App {
             DrawerKind::Queue => Hit::Queue,
             DrawerKind::Zones => Hit::Source,
             DrawerKind::Monitors => Hit::Monitor,
-            DrawerKind::Tags => Hit::Tags,
         }
     }
 
@@ -1623,7 +1654,6 @@ impl App {
             DrawerKind::Queue => "WIEDERGABELISTE",
             DrawerKind::Zones => "WIEDERGABEGERÄT",
             DrawerKind::Monitors => "MONITOR",
-            DrawerKind::Tags => "TAGS · TEST (NUR LESEN)",
         };
         let view = ListView {
             header,
@@ -1800,12 +1830,6 @@ impl App {
 
     fn exec_panel(&mut self, cmd: PanelCmd) {
         match cmd {
-            PanelCmd::TagWriteTest => {
-                if let Some(zone) = self.current.clone() {
-                    let _ = self.req_tx.send(Req::TagWriteTest(zone));
-                    self.show_tag_rows(vec![Self::info_row("Schreibtest läuft …")], vec![None], "Schreibtest".into());
-                }
-            }
             PanelCmd::Monitor(m) => {
                 self.cfg.monitor = m;
                 self.save_cfg();
@@ -2148,6 +2172,7 @@ unsafe extern "system" fn ctrl_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         WM_TIMER => match wp.0 {
             TIMER_TICK => with_app(|a| a.tick()).is_some(),
             TIMER_ANIM => with_app(|a| a.anim_step()).is_some(),
+            TIMER_MARQUEE => with_app(|a| a.marquee_step()).is_some(),
             _ => false,
         },
         WM_DISPLAYCHANGE | WM_SETTINGCHANGE | WM_DPICHANGED => {
@@ -2340,7 +2365,12 @@ pub fn run() {
                 tracking: false,
             },
             queue_wanted: false,
-            tags_loading: false,
+            rating_view: RatingView::Hidden,
+            rating_read: None,
+            rating_busy: false,
+            demo_ratings: HashMap::new(),
+            line_overflow: [0.0; 3],
+            marquee: None,
             vol_drag: None,
             vol_hold: None,
             vol_sent: Instant::now(),

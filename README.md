@@ -32,21 +32,22 @@ Bildschirmposition. Es blendet sich entweder nur bei einem neuen Titel ein oder 
 4. Auf dem Panel:
    - **Klick auf die Karte:** Roon in den Vordergrund holen bzw. starten
      (gesucht wird `Roon.exe` unter `%LOCALAPPDATA%\Roon\Application`)
-   - **Listen-Button:** Wiedergabeliste klappt hinter dem Panel heraus (nach oben bzw. nach unten,
+   - **Listen-Button (oben rechts):** Wiedergabeliste klappt hinter dem Panel heraus (nach oben bzw. nach unten,
      wenn das Panel oben sitzt); Klick auf einen Titel spielt ab dort, Mausrad scrollt
-   - **Lautsprecher-Button:** Wiedergabegerät (Zone) wählen, dessen Infos das Panel zeigt
+   - **Lautsprecher-Button (unten rechts):** Wiedergabegerät (Zone) wählen, dessen Infos das Panel zeigt
    - Erneuter Klick auf den Button oder ein Klick daneben klappt die Liste wieder zu
    - **⏮ ⏯ ⏭:** Zurück, Play/Pause, Vor (nicht verfügbare Aktionen sind abgeblendet)
    - **Lautstärke:** Regler ziehen oder klicken, Lautsprechersymbol schaltet stumm,
      Mausrad über dem Panel ändert die Lautstärke. Geräte ohne festen Wert zeigen −/+.
      Bei gruppierten Zonen werden alle Ausgänge anteilig mitgeregelt.
-   - **Pinnnadel (oben rechts):** senkrecht = dauerhaft anzeigen, schräg = automatisch ausblenden
-   - **Monitor-Button (oben rechts):** Monitor wählen, auf dem das Panel erscheint
-   - **Etikett-Button (Test):** liest alle Roon-Tags über das *inoffizielle* interne Protokoll
-     der Roon-App (TCP 9332) und listet sie auf. Kurze Verbindung; Ablauf im Log.
-     Oben in der Liste: **Schreibtest**, hängt den laufenden Titel an den Tag „Panel-Test“
-     (legt ihn bei Bedarf an). Das Panel fügt **niemals** etwas zur Bibliothek hinzu – Titel
-     außerhalb der Bibliothek werden übersprungen.
+   - **Pinnnadel (oben links):** senkrecht = dauerhaft anzeigen, schräg = automatisch ausblenden
+   - **Monitor-Button (unten links):** Monitor wählen, auf dem das Panel erscheint
+   - **Sterne unter dem Cover:** Bewertung 1–5. Klick auf einen Stern setzt die Stufe, Klick auf
+     die aktuelle Stufe entfernt sie. Gespeichert als Roon-Tags „Rating: 1“ … „Rating: 5“ über das
+     *inoffizielle* interne Protokoll der Roon-App (TCP 9332); fehlende Tags legt das Panel an.
+     Titel außerhalb der Bibliothek zeigen „nicht in Bibliothek“ – das Panel fügt **niemals**
+     etwas zur Bibliothek hinzu.
+   - **Lange Zeilen** enden mit „…“; mit der Maus darüber läuft der Rest durch.
    - Solange die Maus über dem Panel ist, bleibt es sichtbar
 
 Einstellungen, Roon-Kopplung und `log.txt` liegen in `%APPDATA%\RoonNowPlayingOverlay`.
@@ -79,7 +80,7 @@ Liegt eine `config.json` neben der EXE, wird stattdessen dieser Ordner benutzt (
 | `examples/render_test.rs` | Rendert Beispielkarten als PNG (zum Testen unter Linux) |
 
 Die Roon-Anbindung nutzt die Crates [`roon-api`](https://crates.io/crates/roon-api) und `roon-sood`.
-`src/internal.rs` ist ein minimaler, rein lesender Client für Roons internes Protokoll, portiert aus
+`src/internal.rs` ist ein minimaler Client für Roons internes Protokoll, portiert aus
 [arthursoares/roon-api-reverse-engineering](https://github.com/arthursoares/roon-api-reverse-engineering) und
 [Vulkandr/roon-library-controls](https://github.com/Vulkandr/roon-library-controls) (beide MIT). Inoffiziell:
 kann mit jedem Roon-Update brechen.
