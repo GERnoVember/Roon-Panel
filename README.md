@@ -40,6 +40,8 @@ Bildschirmposition. Es blendet sich entweder nur bei einem neuen Titel ein oder 
    - **Lautstärke:** Regler ziehen oder klicken, Lautsprechersymbol schaltet stumm,
      Mausrad über dem Panel ändert die Lautstärke. Geräte ohne festen Wert zeigen −/+.
      Bei gruppierten Zonen werden alle Ausgänge anteilig mitgeregelt.
+   - **Pinnnadel (oben rechts):** senkrecht = dauerhaft anzeigen, schräg = automatisch ausblenden
+   - **Monitor-Button (oben rechts):** Monitor wählen, auf dem das Panel erscheint
    - Solange die Maus über dem Panel ist, bleibt es sichtbar
 
 Einstellungen, Roon-Kopplung und `log.txt` liegen in `%APPDATA%\RoonNowPlayingOverlay`.

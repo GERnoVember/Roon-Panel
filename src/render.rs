@@ -22,8 +22,15 @@ const PAD: f32 = 10.0;
 const GAP: f32 = 14.0;
 const BTN: f32 = 28.0;
 const BTN_X: f32 = CARD_X + CARD_W - 12.0 - BTN;
-const BTN_QUEUE_Y: f32 = CARD_Y + CARD_H / 2.0 - BTN - 4.0;
-const BTN_SOURCE_Y: f32 = CARD_Y + CARD_H / 2.0 + 4.0;
+const BTN_QUEUE_Y: f32 = CARD_Y + 38.0;
+const BTN_SOURCE_Y: f32 = CARD_Y + 72.0;
+// kleine Buttons oben rechts
+const TOP_BTN: f32 = 24.0;
+const TOP_Y: f32 = CARD_Y + 8.0;
+const TOP_MON_X: f32 = CARD_X + CARD_W - 12.0 - TOP_BTN;
+const TOP_PIN_X: f32 = TOP_MON_X - 4.0 - TOP_BTN;
+/// Titel endet vor den Buttons oben rechts
+const TITLE_R: f32 = TOP_PIN_X - 8.0;
 const TEXT_X: f32 = CARD_X + PAD + COVER + GAP;
 const TEXT_R: f32 = BTN_X - 10.0;
 // Bedienzeile
@@ -319,6 +326,9 @@ pub enum Hit {
     Volume,
     VolDown,
     VolUp,
+    /// automatisch ausblenden an/aus
+    Pin,
+    Monitor,
 }
 
 /// Anteil 0..1 auf dem Lautstärkeregler für eine x-Position (logisch).
@@ -331,6 +341,12 @@ pub fn hit_test(x: f32, y: f32) -> Hit {
     let inside = |rx: f32, ry: f32, w: f32, h: f32| x >= rx && x < rx + w && y >= ry && y < ry + h;
     if !inside(CARD_X, CARD_Y, CARD_W, CARD_H) {
         return Hit::None;
+    }
+    if inside(TOP_PIN_X - 2.0, TOP_Y - 2.0, TOP_BTN + 4.0, TOP_BTN + 4.0) {
+        return Hit::Pin;
+    }
+    if inside(TOP_MON_X - 2.0, TOP_Y - 2.0, TOP_BTN + 4.0, TOP_BTN + 4.0) {
+        return Hit::Monitor;
     }
     if inside(BTN_X - 3.0, BTN_QUEUE_Y - 3.0, BTN + 6.0, BTN + 6.0) {
         return Hit::Queue;
@@ -373,6 +389,8 @@ pub fn button_rect(h: Hit) -> Option<(f32, f32, f32, f32)> {
     match h {
         Hit::Queue => Some((BTN_X, BTN_QUEUE_Y, BTN, BTN)),
         Hit::Source => Some((BTN_X, BTN_SOURCE_Y, BTN, BTN)),
+        Hit::Pin => Some((TOP_PIN_X, TOP_Y, TOP_BTN, TOP_BTN)),
+        Hit::Monitor => Some((TOP_MON_X, TOP_Y, TOP_BTN, TOP_BTN)),
         _ => None,
     }
 }
@@ -393,6 +411,8 @@ pub struct View<'a> {
     /// Button, dessen Liste gerade aufgeklappt ist
     pub active: Hit,
     pub controls: Option<Controls>,
+    /// dauerhaft angezeigt (nicht automatisch ausblenden)
+    pub pinned: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -505,6 +525,46 @@ fn icon_speaker(pm: &mut Pixmap, cx: f32, cy: f32, s: f32, muted: bool, a: u8) {
 
 fn hover_bg(pm: &mut Pixmap, cx: f32, cy: f32, r: f32, s: f32) {
     fill(pm, &rrect((cx - r) * s, (cy - 13.0) * s, 2.0 * r * s, 26.0 * s, 7.0 * s), &paint(255, 255, 255, 32));
+}
+
+/// Pinnnadel: senkrecht = angepinnt (dauerhaft), schräg = automatisch ausblenden
+fn icon_pin(pm: &mut Pixmap, cx: f32, cy: f32, s: f32, pinned: bool, a: u8) {
+    let p = paint(242, 242, 244, a);
+    let t = if pinned { Transform::identity() } else { Transform::from_rotate_at(45.0, cx, cy) };
+    let mut pb = PathBuilder::new();
+    // Kopf
+    pb.move_to(cx - 3.5 * s, cy - 7.0 * s);
+    pb.line_to(cx + 3.5 * s, cy - 7.0 * s);
+    pb.line_to(cx + 3.0 * s, cy - 1.5 * s);
+    pb.line_to(cx + 6.0 * s, cy + 1.0 * s);
+    pb.line_to(cx - 6.0 * s, cy + 1.0 * s);
+    pb.line_to(cx - 3.0 * s, cy - 1.5 * s);
+    pb.close();
+    if let Some(head) = pb.finish() {
+        if pinned {
+            pm.fill_path(&head, &p, FillRule::Winding, t, None);
+        } else {
+            let st = Stroke { width: 1.4 * s, line_join: tiny_skia::LineJoin::Round, ..Stroke::default() };
+            pm.stroke_path(&head, &p, &st, t, None);
+        }
+    }
+    // Nadel
+    if let Some(r) = tiny_skia::Rect::from_xywh(cx - 0.75 * s, cy + 1.0 * s, 1.5 * s, 6.5 * s) {
+        let mut pb = PathBuilder::new();
+        pb.push_rect(r);
+        if let Some(n) = pb.finish() {
+            pm.fill_path(&n, &p, FillRule::Winding, t, None);
+        }
+    }
+}
+
+/// Monitor
+fn icon_monitor(pm: &mut Pixmap, cx: f32, cy: f32, s: f32, a: u8) {
+    let p = paint(242, 242, 244, a);
+    let st = Stroke { width: 1.5 * s, ..Stroke::default() };
+    pm.stroke_path(&rrect(cx - 7.5 * s, cy - 6.5 * s, 15.0 * s, 10.5 * s, 1.5 * s), &p, &st, Transform::identity(), None);
+    bar(pm, cx - 0.75 * s, cy + 4.0 * s, 1.5 * s, 3.0 * s, &p);
+    bar(pm, cx - 4.0 * s, cy + 6.5 * s, 8.0 * s, 1.5 * s, &p);
 }
 
 /// Wiedergabegerät: Lautsprecher
@@ -660,13 +720,29 @@ impl Renderer {
             }
         }
 
+        // Oben rechts: Anpinnen, Monitor
+        for h in [Hit::Pin, Hit::Monitor] {
+            let (bx, by, bw, bh) = button_rect(h).unwrap();
+            let lit = v.hover == h || v.active == h || (h == Hit::Pin && v.pinned);
+            if lit {
+                let a = if v.hover == h { 40 } else { 24 };
+                fill(&mut pm, &rrect(bx * s, by * s, bw * s, bh * s, 6.0 * s), &paint(255, 255, 255, a));
+            }
+            let a = if v.hover == h || v.active == h { 255 } else if h == Hit::Pin && v.pinned { 230 } else { 140 };
+            let (icx, icy) = ((bx + bw / 2.0) * s, (by + bh / 2.0) * s);
+            match h {
+                Hit::Pin => icon_pin(&mut pm, icx, icy, s, v.pinned, a),
+                _ => icon_monitor(&mut pm, icx, icy, s, a),
+            }
+        }
+
         // Text
         let tx = TEXT_X * s;
         let maxw = (TEXT_R - TEXT_X) * s;
         let has_row = v.show_progress && (v.length.is_some() || v.elapsed.is_some());
         let off = if has_row { 0.0 } else { 8.0 };
         let base_title = (46.0 + off) * s;
-        let (mut title_x, mut title_w) = (tx, maxw);
+        let (mut title_x, mut title_w) = (tx, (TITLE_R - TEXT_X) * s);
         if v.paused {
             let bar_h = 10.0 * s;
             let top = base_title - 11.0 * s;

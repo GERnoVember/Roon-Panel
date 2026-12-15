@@ -301,6 +301,7 @@ fn bring_roon() -> bool {
 
 struct Mon {
     work: RECT,
+    full: RECT,
     name: String,
     primary: bool,
     hmon: HMONITOR,
@@ -316,6 +317,7 @@ fn monitors() -> Vec<Mon> {
                 let len = mi.szDevice.iter().position(|&c| c == 0).unwrap_or(mi.szDevice.len());
                 v.push(Mon {
                     work: mi.monitorInfo.rcWork,
+                    full: mi.monitorInfo.rcMonitor,
                     name: String::from_utf16_lossy(&mi.szDevice[..len]),
                     primary: mi.monitorInfo.dwFlags & 1 != 0,
                     hmon: h,
@@ -472,6 +474,7 @@ impl Anim {
 enum DrawerKind {
     Queue,
     Zones,
+    Monitors,
 }
 
 /// Aufklappliste (Wiedergabeliste bzw. Wiedergabegeräte)
@@ -519,6 +522,7 @@ enum Cmd {
 
 #[derive(Clone)]
 enum PanelCmd {
+    Monitor(Option<String>),
     Play(String, u64),
     DemoJump(u64),
     Zone(Option<String>),
@@ -783,6 +787,7 @@ impl App {
                     hover: self.hover,
                     active: self.active_button(),
                     controls: Some(self.controls_view(&e.z)),
+                    pinned: self.cfg.mode == Mode::Persistent,
                 };
                 self.renderer.render(&view, s)
             }
@@ -799,6 +804,7 @@ impl App {
                     hover: self.hover,
                     active: self.active_button(),
                     controls: None,
+                    pinned: self.cfg.mode == Mode::Persistent,
                 };
                 self.renderer.render(&view, s)
             }
@@ -1318,6 +1324,15 @@ impl App {
                     self.open_drawer(DrawerKind::Zones, rows, actions, String::new());
                 }
             }
+            Hit::Pin => self.toggle_pin(),
+            Hit::Monitor => {
+                if self.dr.open && self.dr.kind == DrawerKind::Monitors {
+                    self.close_drawer();
+                } else {
+                    let (rows, actions) = self.monitor_rows();
+                    self.open_drawer(DrawerKind::Monitors, rows, actions, String::new());
+                }
+            }
             Hit::Prev => self.control(Ctl::Prev),
             Hit::PlayPause => self.control(Ctl::PlayPause),
             Hit::Next => self.control(Ctl::Next),
@@ -1398,6 +1413,41 @@ impl App {
         }
     }
 
+    /// Automatisch ausblenden an/aus
+    fn toggle_pin(&mut self) {
+        self.cfg.mode = match self.cfg.mode {
+            Mode::Toast => Mode::Persistent,
+            Mode::Persistent => Mode::Toast,
+        };
+        self.hidden = false;
+        self.save_cfg();
+        self.grace();
+        self.redraw();
+        self.update_visibility();
+    }
+
+    fn monitor_rows(&self) -> (Vec<ListRow>, Vec<Option<PanelCmd>>) {
+        let mut rows = vec![ListRow {
+            text: "Hauptmonitor".into(),
+            detail: "folgt Windows".into(),
+            marked: self.cfg.monitor.is_none(),
+            enabled: true,
+        }];
+        let mut actions = vec![Some(PanelCmd::Monitor(None))];
+        for (i, m) in monitors().iter().enumerate() {
+            let w = m.full.right - m.full.left;
+            let h = m.full.bottom - m.full.top;
+            rows.push(ListRow {
+                text: format!("Monitor {}", i + 1),
+                detail: format!("{w}×{h}{}", if m.primary { " · Haupt" } else { "" }),
+                marked: self.cfg.monitor.as_deref() == Some(m.name.as_str()),
+                enabled: true,
+            });
+            actions.push(Some(PanelCmd::Monitor(Some(m.name.clone()))));
+        }
+        (rows, actions)
+    }
+
     fn zone_rows(&self) -> (Vec<ListRow>, Vec<Option<PanelCmd>>) {
         let mut rows = vec![ListRow {
             text: "Automatisch".into(),
@@ -1447,6 +1497,7 @@ impl App {
         match self.dr.kind {
             DrawerKind::Queue => Hit::Queue,
             DrawerKind::Zones => Hit::Source,
+            DrawerKind::Monitors => Hit::Monitor,
         }
     }
 
@@ -1476,6 +1527,7 @@ impl App {
         let header = match self.dr.kind {
             DrawerKind::Queue => "WIEDERGABELISTE",
             DrawerKind::Zones => "WIEDERGABEGERÄT",
+            DrawerKind::Monitors => "MONITOR",
         };
         let view = ListView {
             header,
@@ -1652,6 +1704,14 @@ impl App {
 
     fn exec_panel(&mut self, cmd: PanelCmd) {
         match cmd {
+            PanelCmd::Monitor(m) => {
+                self.cfg.monitor = m;
+                self.save_cfg();
+                self.grace();
+                if self.anim.value > 0.0 {
+                    self.redraw();
+                }
+            }
             PanelCmd::Play(zone, id) => {
                 let _ = self.req_tx.send(Req::PlayFromHere(zone, id));
             }
