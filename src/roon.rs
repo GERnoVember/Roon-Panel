@@ -118,14 +118,33 @@ async fn run(notify: Notify, mut req_rx: UnboundedReceiver<Req>, state_path: Pat
     let mut events = client.events();
     let core: Arc<Mutex<Option<Core>>> = Arc::new(Mutex::new(None));
     let disc_port = Arc::new(AtomicU16::new(0));
+    // Adresse und ID des gefundenen Cores (für das interne Protokoll)
+    let core_addr: Arc<Mutex<Option<(String, String)>>> = Arc::new(Mutex::new(None));
 
     // Anfragen der Oberfläche (Cover, Wiedergabeliste, Abspielen)
     {
         let core = core.clone();
         let cover_port = disc_port.clone();
         let notify = notify.clone();
+        let core_addr = core_addr.clone();
         tokio::spawn(async move {
             while let Some(req) = req_rx.recv().await {
+                if let Req::Tags = req {
+                    let addr = core_addr.lock().ok().and_then(|g| g.clone());
+                    let notify = notify.clone();
+                    tokio::task::spawn_blocking(move || {
+                        let res = match addr {
+                            Some((host, id)) => roon_nowplaying::internal::read_tags(&host, &id, |m: &str| crate::app::log(m))
+                                .map(|tags| tags.into_iter().map(|t| (t.name, t.count)).collect()),
+                            None => Err("Roon Core noch nicht gefunden".into()),
+                        };
+                        if let Err(e) = &res {
+                            crate::app::log(&format!("intern: Fehler: {e}"));
+                        }
+                        notify(Msg::Tags(res));
+                    });
+                    continue;
+                }
                 let c = core.lock().ok().and_then(|g| g.clone());
                 // Steuerbefehle der Reihe nach ausführen (Reihenfolge beim Ziehen des Reglers)
                 let req = match req {
@@ -211,7 +230,7 @@ async fn run(notify: Notify, mut req_rx: UnboundedReceiver<Req>, state_path: Pat
                                 }
                             }
                         }
-                        Req::Control(..) | Req::Volume(..) | Req::VolumeStep(..) | Req::Mute(..) => {}
+                        Req::Control(..) | Req::Volume(..) | Req::VolumeStep(..) | Req::Mute(..) | Req::Tags => {}
                     }
                 });
             }
@@ -228,6 +247,7 @@ async fn run(notify: Notify, mut req_rx: UnboundedReceiver<Req>, state_path: Pat
         let notify = notify.clone();
         let paired = paired.clone();
         let disc_port = disc_port.clone();
+        let core_addr = core_addr.clone();
         tokio::spawn(async move {
             loop {
                 let (discovery, mut rx) = match roon_sood::SoodDiscovery::start().await {
@@ -256,6 +276,9 @@ async fn run(notify: Notify, mut req_rx: UnboundedReceiver<Req>, state_path: Pat
                 let host = found.host.to_string();
                 crate::app::log(&format!("Core gefunden: {name} ({host}:{})", found.http_port));
                 disc_port.store(found.http_port, Ordering::SeqCst);
+                if let Ok(mut g) = core_addr.lock() {
+                    *g = Some((host.clone(), found.core_id.clone()));
+                }
                 notify(Msg::Status(format!("„{name}“ gefunden – warte auf Freigabe in Roon …")));
                 let hint = {
                     let p = paired.clone();

@@ -120,6 +120,8 @@ pub enum Req {
     VolumeStep(Vec<String>, i32),
     /// Ausgänge, stumm
     Mute(Vec<String>, bool),
+    /// Tags über das interne Protokoll lesen (inoffiziell, nur lesend)
+    Tags,
     /// Wiedergabeliste einer Zone abrufen
     Queue(String),
     /// Zone, Queue-Eintrag
@@ -145,4 +147,6 @@ pub enum Msg {
     Cover(String, Option<image::RgbaImage>),
     /// Zone, Ergebnis (Einträge oder Fehlertext)
     Queue(String, Result<Vec<QueueEntry>, String>),
+    /// Tags: (Name, Anzahl) oder Fehlertext
+    Tags(Result<Vec<(String, Option<i64>)>, String>),
 }

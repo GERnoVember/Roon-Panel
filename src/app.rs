@@ -475,6 +475,7 @@ enum DrawerKind {
     Queue,
     Zones,
     Monitors,
+    Tags,
 }
 
 /// Aufklappliste (Wiedergabeliste bzw. Wiedergabegeräte)
@@ -536,6 +537,7 @@ struct App {
     hook: Option<HHOOK>,
     dr: Drawer,
     queue_wanted: bool,
+    tags_loading: bool,
     /// Regler wird gezogen (Anteil 0..1)
     vol_drag: Option<f32>,
     /// nach dem Loslassen kurz den gezogenen Wert zeigen, bis Roon nachzieht
@@ -987,6 +989,7 @@ impl App {
                     e.seek_at = Instant::now();
                 }
             }
+            Msg::Tags(res) => self.on_tags(res),
             Msg::Queue(zone, res) => {
                 if self.queue_for.as_deref() == Some(zone.as_str()) {
                     self.on_queue(res);
@@ -1325,6 +1328,13 @@ impl App {
                 }
             }
             Hit::Pin => self.toggle_pin(),
+            Hit::Tags => {
+                if self.dr.open && self.dr.kind == DrawerKind::Tags {
+                    self.close_drawer();
+                } else {
+                    self.request_tags();
+                }
+            }
             Hit::Monitor => {
                 if self.dr.open && self.dr.kind == DrawerKind::Monitors {
                     self.close_drawer();
@@ -1413,6 +1423,57 @@ impl App {
         }
     }
 
+    fn info_row(text: &str) -> ListRow {
+        ListRow { text: text.into(), detail: String::new(), marked: false, enabled: false }
+    }
+
+    /// Tags über das interne Protokoll lesen (Lesetest)
+    fn request_tags(&mut self) {
+        if self.demo.is_some() {
+            self.on_tags(Ok(vec![("★ 4,5".into(), Some(12)), ("★ 5".into(), Some(3)), ("Abendmusik".into(), Some(40))]));
+            return;
+        }
+        if !self.tags_loading {
+            self.tags_loading = true;
+            let _ = self.req_tx.send(Req::Tags);
+        }
+        self.open_drawer(DrawerKind::Tags, vec![Self::info_row("Lese Tags über das interne Protokoll …")], vec![None], String::new());
+    }
+
+    fn on_tags(&mut self, res: Result<Vec<(String, Option<i64>)>, String>) {
+        self.tags_loading = false;
+        let (rows, detail) = match res {
+            Ok(tags) if tags.is_empty() => (vec![Self::info_row("Verbunden – aber keine Tags vorhanden")], String::new()),
+            Ok(tags) => {
+                let n = tags.len();
+                let rows = tags
+                    .into_iter()
+                    .map(|(name, count)| ListRow {
+                        text: name,
+                        detail: count.map(|c| c.to_string()).unwrap_or_default(),
+                        marked: false,
+                        enabled: true,
+                    })
+                    .collect();
+                (rows, format!("{n} Tags"))
+            }
+            Err(e) => (
+                vec![
+                    Self::info_row("Lesen fehlgeschlagen:"),
+                    Self::info_row(&e),
+                    Self::info_row("Details stehen in log.txt"),
+                ],
+                String::new(),
+            ),
+        };
+        let actions = vec![None; rows.len()];
+        if self.dr.open && self.dr.kind == DrawerKind::Tags {
+            self.set_drawer_rows(rows, actions, detail);
+        } else {
+            self.open_drawer(DrawerKind::Tags, rows, actions, detail);
+        }
+    }
+
     /// Automatisch ausblenden an/aus
     fn toggle_pin(&mut self) {
         self.cfg.mode = match self.cfg.mode {
@@ -1498,6 +1559,7 @@ impl App {
             DrawerKind::Queue => Hit::Queue,
             DrawerKind::Zones => Hit::Source,
             DrawerKind::Monitors => Hit::Monitor,
+            DrawerKind::Tags => Hit::Tags,
         }
     }
 
@@ -1528,6 +1590,7 @@ impl App {
             DrawerKind::Queue => "WIEDERGABELISTE",
             DrawerKind::Zones => "WIEDERGABEGERÄT",
             DrawerKind::Monitors => "MONITOR",
+            DrawerKind::Tags => "TAGS · TEST (NUR LESEN)",
         };
         let view = ListView {
             header,
@@ -2238,6 +2301,7 @@ pub fn run() {
                 tracking: false,
             },
             queue_wanted: false,
+            tags_loading: false,
             vol_drag: None,
             vol_hold: None,
             vol_sent: Instant::now(),

@@ -29,8 +29,9 @@ const TOP_BTN: f32 = 24.0;
 const TOP_Y: f32 = CARD_Y + 8.0;
 const TOP_MON_X: f32 = CARD_X + CARD_W - 12.0 - TOP_BTN;
 const TOP_PIN_X: f32 = TOP_MON_X - 4.0 - TOP_BTN;
+const TOP_TAG_X: f32 = TOP_PIN_X - 4.0 - TOP_BTN;
 /// Titel endet vor den Buttons oben rechts
-const TITLE_R: f32 = TOP_PIN_X - 8.0;
+const TITLE_R: f32 = TOP_TAG_X - 8.0;
 const TEXT_X: f32 = CARD_X + PAD + COVER + GAP;
 const TEXT_R: f32 = BTN_X - 10.0;
 // Bedienzeile
@@ -329,6 +330,8 @@ pub enum Hit {
     /// automatisch ausblenden an/aus
     Pin,
     Monitor,
+    /// Tags (Test des internen Protokolls)
+    Tags,
 }
 
 /// Anteil 0..1 auf dem Lautstärkeregler für eine x-Position (logisch).
@@ -341,6 +344,9 @@ pub fn hit_test(x: f32, y: f32) -> Hit {
     let inside = |rx: f32, ry: f32, w: f32, h: f32| x >= rx && x < rx + w && y >= ry && y < ry + h;
     if !inside(CARD_X, CARD_Y, CARD_W, CARD_H) {
         return Hit::None;
+    }
+    if inside(TOP_TAG_X - 2.0, TOP_Y - 2.0, TOP_BTN + 4.0, TOP_BTN + 4.0) {
+        return Hit::Tags;
     }
     if inside(TOP_PIN_X - 2.0, TOP_Y - 2.0, TOP_BTN + 4.0, TOP_BTN + 4.0) {
         return Hit::Pin;
@@ -390,6 +396,7 @@ pub fn button_rect(h: Hit) -> Option<(f32, f32, f32, f32)> {
         Hit::Queue => Some((BTN_X, BTN_QUEUE_Y, BTN, BTN)),
         Hit::Source => Some((BTN_X, BTN_SOURCE_Y, BTN, BTN)),
         Hit::Pin => Some((TOP_PIN_X, TOP_Y, TOP_BTN, TOP_BTN)),
+        Hit::Tags => Some((TOP_TAG_X, TOP_Y, TOP_BTN, TOP_BTN)),
         Hit::Monitor => Some((TOP_MON_X, TOP_Y, TOP_BTN, TOP_BTN)),
         _ => None,
     }
@@ -558,6 +565,27 @@ fn icon_pin(pm: &mut Pixmap, cx: f32, cy: f32, s: f32, pinned: bool, a: u8) {
     }
 }
 
+/// Etikett (Tag)
+fn icon_tag(pm: &mut Pixmap, cx: f32, cy: f32, s: f32, a: u8) {
+    let p = paint(242, 242, 244, a);
+    let mut pb = PathBuilder::new();
+    pb.move_to(cx - 7.0 * s, cy - 6.0 * s);
+    pb.line_to(cx + 1.5 * s, cy - 6.0 * s);
+    pb.line_to(cx + 7.5 * s, cy);
+    pb.line_to(cx + 1.5 * s, cy + 6.0 * s);
+    pb.line_to(cx - 7.0 * s, cy + 6.0 * s);
+    pb.close();
+    if let Some(t) = pb.finish() {
+        let st = Stroke { width: 1.5 * s, line_join: tiny_skia::LineJoin::Round, ..Stroke::default() };
+        pm.stroke_path(&t, &p, &st, Transform::identity(), None);
+    }
+    let mut pb = PathBuilder::new();
+    pb.push_circle(cx - 3.5 * s, cy, 1.4 * s);
+    if let Some(c) = pb.finish() {
+        fill(pm, &c, &p);
+    }
+}
+
 /// Monitor
 fn icon_monitor(pm: &mut Pixmap, cx: f32, cy: f32, s: f32, a: u8) {
     let p = paint(242, 242, 244, a);
@@ -721,7 +749,7 @@ impl Renderer {
         }
 
         // Oben rechts: Anpinnen, Monitor
-        for h in [Hit::Pin, Hit::Monitor] {
+        for h in [Hit::Tags, Hit::Pin, Hit::Monitor] {
             let (bx, by, bw, bh) = button_rect(h).unwrap();
             let lit = v.hover == h || v.active == h || (h == Hit::Pin && v.pinned);
             if lit {
@@ -732,6 +760,7 @@ impl Renderer {
             let (icx, icy) = ((bx + bw / 2.0) * s, (by + bh / 2.0) * s);
             match h {
                 Hit::Pin => icon_pin(&mut pm, icx, icy, s, v.pinned, a),
+                Hit::Tags => icon_tag(&mut pm, icx, icy, s, a),
                 _ => icon_monitor(&mut pm, icx, icy, s, a),
             }
         }

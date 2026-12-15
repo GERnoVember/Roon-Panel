@@ -1,0 +1,903 @@
+//! Minimaler, rein lesender Client für Roons internes Protokoll
+//! (`Sooloos.Broker.Remoting`, TCP 9332) – dasselbe, das die Roon-App benutzt.
+//!
+//! INOFFIZIELL. Portiert aus arthursoares/roon-api-reverse-engineering (MIT)
+//! und Vulkandr/roon-library-controls (MIT). Roon kann das Protokoll mit jedem
+//! Update ändern. Deshalb: kurze Verbindung (verbinden, lesen, trennen – das
+//! Trennen gibt alle Objekte im Core wieder frei), nichts schreiben, nichts
+//! wiederholen, alles ins Log.
+
+use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::net::{TcpStream, ToSocketAddrs};
+use std::time::{Duration, Instant};
+
+pub const PORT: u16 = 9332;
+
+/// Root-Service, über den der Core seinen Objektgraphen schickt (stabile GUID).
+const ROOT_SERVICE_GUID: [u8; 16] = [
+    0xbc, 0xd3, 0x6e, 0x84, 0x78, 0xa3, 0xe1, 0x11, 0xb2, 0x72, 0x5b, 0x4a, 0x61, 0x88, 0x70, 0x9b,
+];
+
+/// ConnectRequest der offiziellen App (Protokollversion 28, production),
+/// mitgeschnitten vom Upstream-Projekt; unsere Client-ID wird eingesetzt.
+const CONNECT_REQUEST_TEMPLATE: &str = concat!(
+    "470181670000000100012c536f6f6c6f6f732e4d73672e446973747269627574656442726f6b65722e436f6e6e6563745265717565737424840e436c69656e7442726f6b65724964",
+    "XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX",
+    "228110436c69656e7442726f6b65724e616d650000000848512d30303435321b810f50726f746f636f6c56657273696f6e0000000232383e810c50726f746f636f6c48617368000000286161656464323265326536653435323233316537346464333039666662396432376139373531656420810c436c69656e744272616e63680000000a70726f64756374696f6e05030503"
+);
+
+const CMD_PING: u8 = 1;
+const CMD_GETSVC: u8 = 2;
+const CMD_CALL: u8 = 3;
+const CMD_DEFMETHOD: u8 = 6;
+
+// ---------------------------------------------------------------- Kodierung
+
+pub fn write_flex_int(out: &mut Vec<u8>, value: u32) {
+    let u = value;
+    if u <= 0x7f {
+        out.push(u as u8);
+    } else if u <= 0x3fff {
+        out.extend([0x80 | (u >> 7) as u8, (u & 0x7f) as u8]);
+    } else if u <= 0x1f_ffff {
+        out.extend([0x80 | (u >> 14) as u8, 0x80 | ((u >> 7) & 0x7f) as u8, (u & 0x7f) as u8]);
+    } else if u <= 0xfff_ffff {
+        out.extend([
+            0x80 | (u >> 21) as u8,
+            0x80 | ((u >> 14) & 0x7f) as u8,
+            0x80 | ((u >> 7) & 0x7f) as u8,
+            (u & 0x7f) as u8,
+        ]);
+    } else {
+        out.extend([
+            0x80 | (u >> 28) as u8,
+            0x80 | ((u >> 21) & 0x7f) as u8,
+            0x80 | ((u >> 14) & 0x7f) as u8,
+            0x80 | ((u >> 7) & 0x7f) as u8,
+            (u & 0x7f) as u8,
+        ]);
+    }
+}
+
+pub fn write_flex_long(out: &mut Vec<u8>, value: u64) {
+    if value == 0 {
+        out.push(0);
+        return;
+    }
+    let mut groups = Vec::new();
+    let mut u = value;
+    while u > 0 {
+        groups.push((u & 0x7f) as u8);
+        u >>= 7;
+    }
+    groups.reverse();
+    let n = groups.len();
+    for (i, g) in groups.into_iter().enumerate() {
+        out.push(if i == n - 1 { g } else { 0x80 | g });
+    }
+}
+
+fn write_string(out: &mut Vec<u8>, s: &str) {
+    write_flex_int(out, s.len() as u32);
+    out.extend_from_slice(s.as_bytes());
+}
+
+fn encode_request(cmd: u8, body: &[u8], rid: Option<u32>) -> Vec<u8> {
+    let mut out = Vec::with_capacity(body.len() + 8);
+    match rid {
+        Some(r) => {
+            out.push((cmd & 0x3f) | 0x40);
+            write_flex_int(&mut out, r);
+        }
+        None => out.push(cmd & 0x3f),
+    }
+    write_flex_int(&mut out, body.len() as u32);
+    out.extend_from_slice(body);
+    out
+}
+
+fn encode_response(rid: u32, body: &[u8]) -> Vec<u8> {
+    let mut out = vec![0x80 | 0x40];
+    write_flex_int(&mut out, rid);
+    write_flex_int(&mut out, body.len() as u32);
+    out.extend_from_slice(body);
+    out
+}
+
+/// Core-ID ("fafb763c-9ad0-…") → 16 Bytes in .NET-Guid-Reihenfolge.
+pub fn broker_id_from_core_id(core_id: &str) -> Option<[u8; 16]> {
+    let hex: String = core_id.chars().filter(|c| *c != '-').collect::<String>().to_ascii_lowercase();
+    if hex.len() != 32 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut b = [0u8; 16];
+    for i in 0..16 {
+        b[i] = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).ok()?;
+    }
+    b[0..4].reverse();
+    b[4..6].reverse();
+    b[6..8].reverse();
+    Some(b)
+}
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+fn from_hex(s: &str) -> Vec<u8> {
+    (0..s.len() / 2).filter_map(|i| u8::from_str_radix(&s[2 * i..2 * i + 2], 16).ok()).collect()
+}
+
+// ---------------------------------------------------------------- Lesen
+
+#[derive(Debug)]
+pub struct Short;
+
+pub struct Reader<'a> {
+    buf: &'a [u8],
+    pub pos: usize,
+}
+
+type R<T> = Result<T, Short>;
+
+impl<'a> Reader<'a> {
+    pub fn new(buf: &'a [u8]) -> Self {
+        Self { buf, pos: 0 }
+    }
+    pub fn remaining(&self) -> usize {
+        self.buf.len().saturating_sub(self.pos)
+    }
+    fn byte(&mut self) -> R<u8> {
+        let b = *self.buf.get(self.pos).ok_or(Short)?;
+        self.pos += 1;
+        Ok(b)
+    }
+    pub fn flex_int(&mut self) -> R<u32> {
+        let mut num: u32 = 0;
+        loop {
+            let b = self.byte()?;
+            num = (num << 7) | (b & 0x7f) as u32;
+            if b & 0x80 == 0 {
+                return Ok(num);
+            }
+        }
+    }
+    pub fn integer(&mut self) -> R<i32> {
+        Ok(self.flex_int()? as i32)
+    }
+    pub fn flex_long(&mut self) -> R<u64> {
+        let mut num: u64 = 0;
+        loop {
+            let b = self.byte()?;
+            num = (num << 7) | (b & 0x7f) as u64;
+            if b & 0x80 == 0 {
+                return Ok(num);
+            }
+        }
+    }
+    fn bytes(&mut self, n: usize) -> R<&'a [u8]> {
+        if self.remaining() < n {
+            return Err(Short);
+        }
+        let s = &self.buf[self.pos..self.pos + n];
+        self.pos += n;
+        Ok(s)
+    }
+    fn len_bytes(&mut self) -> R<Option<&'a [u8]>> {
+        let len = self.integer()?;
+        if len < 0 {
+            return Ok(None);
+        }
+        Ok(Some(self.bytes(len as usize)?))
+    }
+    pub fn string(&mut self) -> R<Option<String>> {
+        Ok(self.len_bytes()?.map(|b| String::from_utf8_lossy(b).into_owned()))
+    }
+}
+
+/// Ein dekodierter Wert aus dem Objektgraphen.
+#[derive(Clone, Debug)]
+pub enum Val {
+    Null,
+    Int(i64),
+    Bool(bool),
+    Num(f64),
+    Str(String),
+    Bytes(Vec<u8>),
+    Ref(u64),
+    Inline(String, HashMap<String, Val>),
+    List(i32, Vec<Val>),
+}
+
+#[derive(Clone, Debug)]
+struct TypeDef {
+    name: String,
+    members: Vec<(String, u32)>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Obj {
+    pub type_name: String,
+    pub fields: HashMap<String, Val>,
+    pub populated: bool,
+}
+
+impl Obj {
+    /// Feld, dessen Name auf `::suffix` endet (Namen sind voll qualifiziert).
+    pub fn field(&self, suffix: &str) -> Option<&Val> {
+        let want = format!("::{suffix}");
+        self.fields.iter().find(|(k, _)| k.ends_with(&want)).map(|(_, v)| v)
+    }
+    pub fn str_field(&self, suffix: &str) -> Option<&str> {
+        match self.field(suffix) {
+            Some(Val::Str(s)) => Some(s),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct Graph {
+    types: HashMap<u32, TypeDef>,
+    pub objects: HashMap<u64, Obj>,
+}
+
+fn short_type(name: &str) -> &str {
+    name.rsplit('.').next().unwrap_or(name)
+}
+
+fn data_list_elem(name: &str) -> Option<&str> {
+    let start = name.find("DataList<")?;
+    let inner = &name[start + "DataList<".len()..];
+    inner.strip_suffix('>')
+}
+
+fn is_collection(name: &str) -> bool {
+    name.contains("DataList<") || name.contains("Query<") || name.ends_with(".Query")
+}
+
+impl Graph {
+    pub fn find_type(&self, short: &str) -> Vec<(u64, &Obj)> {
+        let mut v: Vec<(u64, &Obj)> = self
+            .objects
+            .iter()
+            .filter(|(_, o)| o.type_name == short || short_type(&o.type_name) == short)
+            .map(|(k, o)| (*k, o))
+            .collect();
+        v.sort_by_key(|(k, _)| *k);
+        v
+    }
+
+    fn ingest(&mut self, cmd: u8, body: &[u8]) {
+        let mut r = Reader::new(body);
+        let _ = match cmd {
+            7 => self.define_type(&mut r),
+            3 | 5 => self.push_obj(&mut r, true),
+            4 => self.push_obj(&mut r, false),
+            _ => Ok(()),
+        };
+    }
+
+    fn define_type(&mut self, r: &mut Reader) -> R<()> {
+        let id = r.flex_int()?;
+        let name = r.string()?.unwrap_or_default();
+        let count = r.flex_int()?;
+        let mut members = Vec::new();
+        for _ in 0..count {
+            let m = r.string()?.unwrap_or_default();
+            let t = r.integer()? as u32;
+            members.push((m, t));
+        }
+        self.types.insert(id, TypeDef { name, members });
+        Ok(())
+    }
+
+    fn push_obj(&mut self, r: &mut Reader, populate: bool) -> R<()> {
+        let oid = r.flex_long()?;
+        let tid = r.flex_int()?;
+        let def = self.types.get(&tid).cloned();
+        let type_name = def.as_ref().map(|d| d.name.clone()).unwrap_or_else(|| format!("#{tid}"));
+        let mut fields = HashMap::new();
+        let mut did_populate = false;
+        if populate {
+            if let Some(def) = &def {
+                did_populate = true;
+                if let Some(elem) = data_list_elem(&def.name) {
+                    let (count, items) = self.read_data_list(r, elem);
+                    fields.insert("$list".to_string(), Val::List(count, items));
+                } else if is_collection(&def.name) {
+                    let mut count = 0;
+                    loop {
+                        let idx = r.flex_int()?;
+                        if idx == 0 {
+                            break;
+                        }
+                        if idx == 1 {
+                            count = r.integer()?;
+                        } else {
+                            break;
+                        }
+                    }
+                    let mut items = Vec::new();
+                    for _ in 0..count.max(0) {
+                        if r.remaining() == 0 {
+                            break;
+                        }
+                        match self.read_value(r, 23) {
+                            Ok(v) => items.push(v),
+                            Err(_) => break,
+                        }
+                    }
+                    fields.insert("$list".to_string(), Val::List(count, items));
+                } else {
+                    loop {
+                        let idx = match r.flex_int() {
+                            Ok(i) => i,
+                            Err(_) => break,
+                        };
+                        if idx == 0 {
+                            break;
+                        }
+                        let Some((name, t)) = def.members.get(idx as usize - 1).cloned() else { break };
+                        match self.read_value(r, t) {
+                            Ok(v) => {
+                                fields.insert(name, v);
+                            }
+                            Err(_) => break,
+                        }
+                    }
+                }
+            }
+        }
+        match self.objects.get_mut(&oid) {
+            Some(o) => {
+                if did_populate {
+                    o.fields.extend(fields);
+                    o.populated = true;
+                }
+            }
+            None => {
+                self.objects.insert(oid, Obj { type_name, fields, populated: did_populate });
+            }
+        }
+        Ok(())
+    }
+
+    fn read_data_list(&self, r: &mut Reader, elem: &str) -> (i32, Vec<Val>) {
+        let codec = match elem {
+            "string" => 20,
+            "int" => 0,
+            "long" => 1,
+            "double" => 5,
+            "float" => 6,
+            "System.DateTime" => 8,
+            _ => 23,
+        };
+        let count = r.integer().unwrap_or(0);
+        let mut items = Vec::new();
+        for _ in 0..count.max(0) {
+            if r.remaining() == 0 {
+                break;
+            }
+            match self.read_value(r, codec) {
+                Ok(v) => items.push(v),
+                Err(_) => break,
+            }
+        }
+        (count, items)
+    }
+
+    fn read_value(&self, r: &mut Reader, t: u32) -> R<Val> {
+        Ok(match t {
+            0 | 7 | 9 => Val::Int(r.integer()? as i64),
+            1 | 8 => Val::Int(r.flex_long()? as i64),
+            2 => Val::Bool(r.byte()? != 0),
+            3 => Val::Bytes(r.bytes(16)?.to_vec()),
+            4 => {
+                let len = r.integer()?.max(0) as usize;
+                Val::Bytes(r.bytes(len)?.to_vec())
+            }
+            5 => Val::Num(f64::from_le_bytes(r.bytes(8)?.try_into().map_err(|_| Short)?)),
+            6 => Val::Num(f32::from_le_bytes(r.bytes(4)?.try_into().map_err(|_| Short)?) as f64),
+            10 | 17 | 19 => {
+                if r.byte()? != 0 { Val::Int(r.integer()? as i64) } else { Val::Null }
+            }
+            11 | 18 => {
+                if r.byte()? != 0 { Val::Int(r.flex_long()? as i64) } else { Val::Null }
+            }
+            12 => match r.byte()? {
+                0 => Val::Bool(false),
+                1 => Val::Bool(true),
+                _ => Val::Null,
+            },
+            13 => {
+                if r.byte()? != 0 { Val::Bytes(r.bytes(16)?.to_vec()) } else { Val::Null }
+            }
+            14 => match r.len_bytes()? {
+                Some(b) => Val::Bytes(b.to_vec()),
+                None => Val::Null,
+            },
+            15 => {
+                if r.byte()? != 0 {
+                    Val::Num(f64::from_le_bytes(r.bytes(8)?.try_into().map_err(|_| Short)?))
+                } else {
+                    Val::Null
+                }
+            }
+            16 => {
+                if r.byte()? != 0 {
+                    Val::Num(f32::from_le_bytes(r.bytes(4)?.try_into().map_err(|_| Short)?) as f64)
+                } else {
+                    Val::Null
+                }
+            }
+            20 => match r.string()? {
+                Some(s) => Val::Str(s),
+                None => Val::Null,
+            },
+            21 | 22 => match r.len_bytes()? {
+                Some(b) => Val::Bytes(b.to_vec()),
+                None => Val::Null,
+            },
+            23 => {
+                let marker = r.flex_long()?;
+                match marker {
+                    0 => Val::Null,
+                    1 => {
+                        let tid = r.integer()? as u32;
+                        let len = r.integer()?.max(0) as usize;
+                        let sub_bytes = r.bytes(len)?;
+                        let mut sub = Reader::new(sub_bytes);
+                        let Some(def) = self.types.get(&tid) else {
+                            return Ok(Val::Inline(format!("#{tid}"), HashMap::new()));
+                        };
+                        if let Some(elem) = data_list_elem(&def.name) {
+                            let (c, items) = self.read_data_list(&mut sub, elem);
+                            return Ok(Val::List(c, items));
+                        }
+                        let mut obj = HashMap::new();
+                        loop {
+                            let idx = match sub.flex_int() {
+                                Ok(i) => i,
+                                Err(_) => break,
+                            };
+                            if idx == 0 {
+                                break;
+                            }
+                            let Some((name, mt)) = def.members.get(idx as usize - 1) else { break };
+                            match self.read_value(&mut sub, *mt) {
+                                Ok(v) => {
+                                    obj.insert(name.clone(), v);
+                                }
+                                Err(_) => break,
+                            }
+                        }
+                        Val::Inline(def.name.clone(), obj)
+                    }
+                    oid => Val::Ref(oid),
+                }
+            }
+            24 => {
+                let len = r.integer()?.max(0) as usize;
+                Val::Bytes(r.bytes(len)?.to_vec())
+            }
+            _ => return Err(Short),
+        })
+    }
+}
+
+// ---------------------------------------------------------------- Verbindung
+
+struct Frame {
+    is_response: bool,
+    cmd: u8,
+    rid: Option<u32>,
+    is_final: bool,
+    body: Vec<u8>,
+}
+
+fn try_parse_frame(buf: &[u8]) -> Option<(Frame, usize)> {
+    if buf.len() < 2 {
+        return None;
+    }
+    let mut r = Reader::new(buf);
+    let b = r.byte().ok()?;
+    let is_response = b & 0x80 != 0;
+    let mut cmd = 0;
+    let mut rid = None;
+    let mut is_final = false;
+    if !is_response {
+        cmd = b & 0x3f;
+        if b & 0x40 != 0 {
+            rid = Some(r.flex_int().ok()?);
+        }
+    } else {
+        is_final = b & 0x40 != 0;
+        rid = Some(r.flex_int().ok()?);
+    }
+    let len = r.flex_int().ok()? as usize;
+    let start = r.pos;
+    if buf.len() < start + len {
+        return None;
+    }
+    Some((Frame { is_response, cmd, rid, is_final, body: buf[start..start + len].to_vec() }, start + len))
+}
+
+pub struct Session {
+    sock: TcpStream,
+    inbuf: Vec<u8>,
+    pub graph: Graph,
+    next_rid: u32,
+    next_method: u32,
+    methods: HashMap<String, u32>,
+    responses: HashMap<u32, (Vec<u8>, bool)>,
+    log: Box<dyn Fn(&str) + Send>,
+}
+
+/// Ergebnis eines Aufrufs: Status ("Success"/"" = OK) und Rückgabebytes.
+pub struct CallResult {
+    pub status: String,
+    pub payload: Vec<u8>,
+}
+
+impl CallResult {
+    pub fn ok(&self) -> bool {
+        self.status == "Success" || self.status.is_empty()
+    }
+}
+
+fn read_exact_timeout(sock: &mut TcpStream, n: usize) -> Result<Vec<u8>, String> {
+    let mut buf = vec![0u8; n];
+    sock.read_exact(&mut buf).map_err(|e| e.to_string())?;
+    Ok(buf)
+}
+
+impl Session {
+    /// TCP-Verbindung, ROON-Handshake und ConnectRequest.
+    pub fn connect(host: &str, core_id: &str, log: Box<dyn Fn(&str) + Send>) -> Result<Session, String> {
+        let server_id = broker_id_from_core_id(core_id).ok_or_else(|| format!("ungültige Core-ID: {core_id}"))?;
+        let addr = (host, PORT)
+            .to_socket_addrs()
+            .map_err(|e| format!("Adresse {host}: {e}"))?
+            .next()
+            .ok_or("keine Adresse")?;
+        log(&format!("intern: verbinde mit {addr}"));
+        let mut sock = TcpStream::connect_timeout(&addr, Duration::from_secs(5))
+            .map_err(|e| format!("Port {PORT} nicht erreichbar: {e}"))?;
+        sock.set_read_timeout(Some(Duration::from_secs(8))).ok();
+        sock.set_nodelay(true).ok();
+
+        let mut client_id = [0u8; 16];
+        // Zufällige Client-ID (ohne zusätzliche Abhängigkeit)
+        let seed = Instant::now().elapsed().as_nanos() as u64
+            ^ std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0)
+            ^ (std::process::id() as u64) << 32;
+        let mut x = seed | 1;
+        for b in client_id.iter_mut() {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            *b = (x >> 24) as u8;
+        }
+
+        let mut hello = b"ROON\x01\x04".to_vec();
+        hello.extend_from_slice(&server_id);
+        hello.extend_from_slice(&client_id);
+        sock.write_all(&hello).map_err(|e| e.to_string())?;
+        let ack = read_exact_timeout(&mut sock, 6).map_err(|e| format!("Core hat den Gruß nicht beantwortet ({e}) – falsche Core-ID?"))?;
+        if &ack[0..4] != b"ROON" {
+            return Err(format!("unerwartete Antwort {}", hex(&ack)));
+        }
+        if ack[5] != 0x80 {
+            return Err(format!("Core lehnt ab (Antwort {:02x}{:02x}) – falsche Core-ID?", ack[4], ack[5]));
+        }
+        log("intern: Handshake 1/3 ok");
+        sock.write_all(b"ROON\x01\x02").map_err(|e| e.to_string())?;
+        let sess = read_exact_timeout(&mut sock, 22).map_err(|e| format!("keine Sitzung ({e})"))?;
+        if &sess[0..4] != b"ROON" || sess[5] != 0x82 {
+            return Err(format!("unerwartete Sitzungsantwort {}", hex(&sess[..6])));
+        }
+        log("intern: Handshake 2/3 ok");
+        let cr = from_hex(&CONNECT_REQUEST_TEMPLATE.replace("XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX", &hex(&client_id)));
+        sock.write_all(&cr).map_err(|e| e.to_string())?;
+        let mut s = Session {
+            sock,
+            inbuf: Vec::new(),
+            graph: Graph::default(),
+            next_rid: 0,
+            next_method: 1,
+            methods: HashMap::new(),
+            responses: HashMap::new(),
+            log,
+        };
+        // Erste Antwort abwarten: sonst hat der Core die Anfrage abgelehnt
+        s.pump_once(Duration::from_secs(8))
+            .map_err(|e| format!("Core hat die Verbindungsanfrage abgelehnt ({e}) – Roon-Version nicht unterstützt?"))?;
+        (s.log)("intern: Handshake 3/3 ok");
+        Ok(s)
+    }
+
+    fn send(&mut self, data: &[u8]) -> Result<(), String> {
+        self.sock.write_all(data).map_err(|e| format!("Senden: {e}"))
+    }
+
+    /// Liest einmal vom Socket und verarbeitet alle vollständigen Frames.
+    fn pump_once(&mut self, timeout: Duration) -> Result<(), String> {
+        self.sock.set_read_timeout(Some(timeout.max(Duration::from_millis(10)))).ok();
+        let mut tmp = [0u8; 65536];
+        match self.sock.read(&mut tmp) {
+            Ok(0) => return Err("Verbindung vom Core geschlossen".into()),
+            Ok(n) => self.inbuf.extend_from_slice(&tmp[..n]),
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => return Ok(()),
+            Err(e) => return Err(e.to_string()),
+        }
+        let mut used = 0;
+        while let Some((f, n)) = try_parse_frame(&self.inbuf[used..]) {
+            used += n;
+            self.handle(f)?;
+        }
+        self.inbuf.drain(..used);
+        Ok(())
+    }
+
+    fn handle(&mut self, f: Frame) -> Result<(), String> {
+        if f.is_response {
+            if let Some(rid) = f.rid {
+                let e = self.responses.entry(rid).or_insert_with(|| (Vec::new(), false));
+                e.0.extend_from_slice(&f.body);
+                if f.is_final {
+                    e.1 = true;
+                }
+            }
+            return Ok(());
+        }
+        if f.cmd == CMD_PING {
+            if let Some(rid) = f.rid {
+                self.send(&encode_response(rid, &[]))?;
+            }
+            return Ok(());
+        }
+        self.graph.ingest(f.cmd, &f.body);
+        if let Some(rid) = f.rid {
+            self.send(&encode_response(rid, &[]))?;
+        }
+        Ok(())
+    }
+
+    /// Empfängt, bis `done` erfüllt ist oder die Zeit abläuft.
+    pub fn pump_until(&mut self, max: Duration, mut done: impl FnMut(&Session) -> bool) -> Result<bool, String> {
+        let end = Instant::now() + max;
+        loop {
+            if done(self) {
+                return Ok(true);
+            }
+            let left = end.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Ok(false);
+            }
+            self.pump_once(left.min(Duration::from_millis(200)))?;
+        }
+    }
+
+    fn request(&mut self, cmd: u8, body: &[u8]) -> Result<CallResult, String> {
+        self.next_rid = (self.next_rid + 1) & 0x7fff_ffff;
+        let rid = self.next_rid;
+        self.send(&encode_request(cmd, body, Some(rid)))?;
+        let ok = self.pump_until(Duration::from_secs(15), |s| s.responses.get(&rid).is_some_and(|r| r.1))?;
+        if !ok {
+            return Err(format!("keine Antwort auf Anfrage {rid}"));
+        }
+        let (bytes, _) = self.responses.remove(&rid).unwrap_or_default();
+        let mut r = Reader::new(&bytes);
+        let status = r.string().map_err(|_| "kaputte Antwort")?.unwrap_or_default();
+        Ok(CallResult { status, payload: bytes[r.pos..].to_vec() })
+    }
+
+    /// GETSVC auf den Root-Service: der Core schickt daraufhin seinen Objektgraphen.
+    pub fn get_root(&mut self) -> Result<u64, String> {
+        let res = self.request(CMD_GETSVC, &ROOT_SERVICE_GUID)?;
+        if !res.ok() {
+            return Err(format!("GETSVC: {}", res.status));
+        }
+        Reader::new(&res.payload).flex_long().map_err(|_| "GETSVC: keine Objekt-ID".into())
+    }
+
+    /// Methodenaufruf; die Signatur wird beim ersten Mal per DEFMETHOD angemeldet.
+    pub fn call(&mut self, oid: u64, signature: &str, args: &[u8]) -> Result<CallResult, String> {
+        let mid = match self.methods.get(signature) {
+            Some(m) => *m,
+            None => {
+                let m = self.next_method;
+                self.next_method += 1;
+                let mut body = Vec::new();
+                write_flex_int(&mut body, m);
+                write_string(&mut body, signature);
+                self.send(&encode_request(CMD_DEFMETHOD, &body, None))?;
+                self.methods.insert(signature.to_string(), m);
+                m
+            }
+        };
+        let mut body = Vec::new();
+        write_flex_long(&mut body, oid);
+        write_flex_int(&mut body, mid);
+        body.extend_from_slice(args);
+        self.request(CMD_CALL, &body)
+    }
+
+    pub fn decode_return(&self, payload: &[u8]) -> Option<Val> {
+        self.graph.read_value(&mut Reader::new(payload), 23).ok()
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        // Trennen gibt alle Objekte dieser Verbindung im Core wieder frei.
+        let _ = self.sock.shutdown(std::net::Shutdown::Both);
+    }
+}
+
+// ---------------------------------------------------------------- Lesetest: Tags
+
+pub struct TagInfo {
+    pub name: String,
+    pub count: Option<i64>,
+}
+
+/// Verbindet sich, liest alle Tags und trennt wieder. Nur lesend.
+pub fn read_tags(host: &str, core_id: &str, log: impl Fn(&str) + Send + Clone + 'static) -> Result<Vec<TagInfo>, String> {
+    let t0 = Instant::now();
+    let mut s = Session::connect(host, core_id, Box::new(log.clone()))?;
+    s.get_root()?;
+    // Warten, bis Library-Service und Profil im Graphen sind
+    let ready = s.pump_until(Duration::from_secs(12), |s| {
+        !s.graph.find_type("Library").is_empty() && !s.graph.find_type("Profile").is_empty()
+    })?;
+    log(&format!(
+        "intern: {} Typen, {} Objekte nach {:.1} s",
+        s.graph.types.len(),
+        s.graph.objects.len(),
+        t0.elapsed().as_secs_f32()
+    ));
+    if !ready {
+        return Err("Core hat Bibliothek/Profil nicht geschickt".into());
+    }
+    let library = s.graph.find_type("Library")[0].0;
+    let profiles: Vec<(u64, String)> = s
+        .graph
+        .find_type("Profile")
+        .into_iter()
+        .map(|(oid, o)| (oid, o.str_field("Name").unwrap_or("?").to_string()))
+        .collect();
+    log(&format!("intern: Library #{library}, Profile: {profiles:?}"));
+    let profile = profiles[0].0;
+
+    let mut args = Vec::new();
+    write_flex_long(&mut args, profile);
+    let res = s.call(
+        library,
+        "Sooloos.Broker.Api.Library::GetAllTagLites(Sooloos.Broker.Api.Profile, Base.ResultCallback<Sooloos.Broker.Api.DataList<Sooloos.Broker.Api.TagLite>>)",
+        &args,
+    )?;
+    log(&format!("intern: GetAllTagLites → Status {:?}, {} Bytes", res.status, res.payload.len()));
+    if !res.ok() {
+        return Err(format!("GetAllTagLites: {}", res.status));
+    }
+    let ret = s.decode_return(&res.payload).ok_or("Rückgabe nicht lesbar")?;
+    let items: Vec<Val> = match ret {
+        Val::List(_, items) => items,
+        Val::Ref(oid) => {
+            // Liste wird als Objekt nachgeschickt
+            s.pump_until(Duration::from_secs(5), |s| s.graph.objects.get(&oid).is_some_and(|o| o.populated))?;
+            match s.graph.objects.get(&oid).and_then(|o| o.fields.get("$list")) {
+                Some(Val::List(_, items)) => items.clone(),
+                _ => return Err("Tag-Liste kam nicht an".into()),
+            }
+        }
+        other => return Err(format!("unerwartete Rückgabe: {other:?}")),
+    };
+    // Einzelne Tags können ebenfalls nachgeschickt werden
+    let refs: Vec<u64> = items.iter().filter_map(|v| if let Val::Ref(o) = v { Some(*o) } else { None }).collect();
+    s.pump_until(Duration::from_secs(5), |s| refs.iter().all(|o| s.graph.objects.get(o).is_some_and(|x| x.populated)))?;
+
+    let mut tags = Vec::new();
+    let mut logged_fields = false;
+    for v in &items {
+        let (name, count, fields) = match v {
+            Val::Ref(oid) => match s.graph.objects.get(oid) {
+                Some(o) => (
+                    o.str_field("Name").map(str::to_string),
+                    match o.field("ItemCount").or(o.field("Count")) {
+                        Some(Val::Int(n)) => Some(*n),
+                        _ => None,
+                    },
+                    o.fields.keys().cloned().collect::<Vec<_>>(),
+                ),
+                None => (None, None, vec![]),
+            },
+            Val::Inline(_, f) => (
+                f.iter().find(|(k, _)| k.ends_with("::Name")).and_then(|(_, v)| if let Val::Str(s) = v { Some(s.clone()) } else { None }),
+                None,
+                f.keys().cloned().collect(),
+            ),
+            _ => (None, None, vec![]),
+        };
+        if !logged_fields && !fields.is_empty() {
+            log(&format!("intern: TagLite-Felder: {fields:?}"));
+            logged_fields = true;
+        }
+        if let Some(name) = name {
+            tags.push(TagInfo { name, count });
+        }
+    }
+    tags.sort_by_key(|t| t.name.to_lowercase());
+    log(&format!("intern: {} Tags gelesen in {:.1} s, trenne", tags.len(), t0.elapsed().as_secs_f32()));
+    Ok(tags)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn flex_roundtrip() {
+        for v in [0u32, 1, 127, 128, 143, 16383, 16384, 0x1f_ffff, 0x20_0000, 0xfff_ffff, 0x1000_0000, 0xffff_ffff] {
+            let mut out = Vec::new();
+            write_flex_int(&mut out, v);
+            assert_eq!(Reader::new(&out).flex_int().unwrap(), v, "{v}");
+        }
+        let mut out = Vec::new();
+        write_flex_int(&mut out, 143);
+        assert_eq!(out, vec![0x81, 0x0f]);
+        for v in [0u64, 1, 300, 1 << 40, u64::MAX] {
+            let mut out = Vec::new();
+            write_flex_long(&mut out, v);
+            assert_eq!(Reader::new(&out).flex_long().unwrap(), v);
+        }
+    }
+
+    #[test]
+    fn broker_id_order() {
+        let b = broker_id_from_core_id("fafb763c-9ad0-4f07-887d-44e19b8374e0").unwrap();
+        assert_eq!(hex(&b), "3c76fbfad09a074f887d44e19b8374e0");
+    }
+
+    #[test]
+    fn graph_decodes_object_and_list() {
+        let mut g = Graph::default();
+        // DEFTYPE 1 "Sooloos.Broker.Api.TagLite" members: Name(String=20)
+        let mut d = Vec::new();
+        write_flex_int(&mut d, 1);
+        write_string(&mut d, "Sooloos.Broker.Api.TagLite");
+        write_flex_int(&mut d, 1);
+        write_string(&mut d, "string Sooloos.Broker.Api.TagLite::Name");
+        write_flex_int(&mut d, 20);
+        g.ingest(7, &d);
+        // DEFTYPE 2 DataList<TagLite>
+        let mut d = Vec::new();
+        write_flex_int(&mut d, 2);
+        write_string(&mut d, "Sooloos.Broker.Api.DataList<Sooloos.Broker.Api.TagLite>");
+        write_flex_int(&mut d, 0);
+        g.ingest(7, &d);
+        // PUSHOBJ 500 TagLite Name="★ 4"
+        let mut p = Vec::new();
+        write_flex_long(&mut p, 500);
+        write_flex_int(&mut p, 1);
+        write_flex_int(&mut p, 1);
+        write_string(&mut p, "★ 4");
+        write_flex_int(&mut p, 0);
+        g.ingest(3, &p);
+        // PUSHOBJ 501 DataList count 1 → ref 500
+        let mut p = Vec::new();
+        write_flex_long(&mut p, 501);
+        write_flex_int(&mut p, 2);
+        write_flex_int(&mut p, 1);
+        write_flex_long(&mut p, 500);
+        g.ingest(3, &p);
+        assert_eq!(g.objects[&500].str_field("Name"), Some("★ 4"));
+        match g.objects[&501].fields.get("$list") {
+            Some(Val::List(1, items)) => assert!(matches!(items[0], Val::Ref(500))),
+            other => panic!("{other:?}"),
+        }
+    }
+}
