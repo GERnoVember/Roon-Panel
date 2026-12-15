@@ -1,11 +1,19 @@
-//! Minimaler, rein lesender Client für Roons internes Protokoll
-//! (`Sooloos.Broker.Remoting`, TCP 9332) – dasselbe, das die Roon-App benutzt.
+//! Minimal client for Roon's internal protocol (`Sooloos.Broker.Remoting`,
+//! TCP 9332) – the protocol the Roon desktop app uses. UNOFFICIAL: Roon may
+//! change it with any update.
 //!
-//! INOFFIZIELL. Portiert aus arthursoares/roon-api-reverse-engineering (MIT)
-//! und Vulkandr/roon-library-controls (MIT). Roon kann das Protokoll mit jedem
-//! Update ändern. Deshalb: kurze Verbindung (verbinden, lesen, trennen – das
-//! Trennen gibt alle Objekte im Core wieder frei), nichts schreiben, nichts
-//! wiederholen, alles ins Log.
+//! Minimaler Client für Roons internes Protokoll (TCP 9332), das die Roon-App
+//! benutzt. INOFFIZIELL: kann mit jedem Roon-Update brechen.
+//!
+//! Ported from (MIT License, see THIRD_PARTY_NOTICES.md):
+//!   - roon-api-reverse-engineering, Copyright (c) 2026 Arthur Soares
+//!     https://github.com/arthursoares/roon-api-reverse-engineering
+//!   - roon-library-controls, Copyright (c) 2026 Vulkandr
+//!     https://github.com/Vulkandr/roon-library-controls
+//!
+//! Regeln: kurze Verbindungen (verbinden, arbeiten, trennen – das Trennen gibt
+//! alle Objekte im Core frei), nichts automatisch wiederholen, alles ins Log,
+//! und NIEMALS etwas zur Bibliothek hinzufügen (kein AddToLibrary).
 
 use std::collections::HashMap;
 use std::io::{Read, Write};

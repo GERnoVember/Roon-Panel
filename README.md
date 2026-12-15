@@ -1,112 +1,127 @@
 # Roon Now Playing Overlay
 
-Kleines „Wird gespielt“-Panel für [Roon](https://roon.app) unter Windows 11.
-Es zeigt Cover, Titel, Interpret, Album und Fortschritt in einer dezenten Karte an einer wählbaren
-Bildschirmposition. Es blendet sich entweder nur bei einem neuen Titel ein oder bleibt dauerhaft stehen.
+**English** · [Deutsch](README.de.md)
 
-- Eine einzelne EXE (ca. 2 MB), ohne Installation und ohne Runtime
-- Klick aufs Panel holt Roon in den Vordergrund (oder startet es)
-- Button **Wiedergabeliste**: zeigt die nächsten Titel, ein Klick spielt ab diesem Titel
-- Button **Wiedergabegerät**: wählt, von welcher Zone das Panel die Infos zeigt
-- Position im Titel und Titellänge am Fortschrittsbalken
-- Zurück, Play/Pause, Vor und Lautstärke (Regler, Stummschalten, Mausrad)
-- Erscheint auch, solange die Maus über dem Tray-Symbol schwebt
-- Nimmt keinen Fokus, erscheint nicht in Taskleiste oder Alt+Tab; Menüs folgen dem dunklen Windows-Design
-- Scharf bei jeder Windows-Skalierung (Per-Monitor-DPI)
-- Bedienung über das Tray-Symbol, Einstellungen werden gespeichert
+A small "now playing" panel for [Roon](https://roon.app) on Windows 11: cover art, title, artist,
+album, progress, playback controls, volume, queue, zone selection and a **1–5 star rating per track**.
+It sits at a screen position of your choice and either stays visible or appears only when a new track
+starts.
 
-> **Status:** Noch nicht auf einem echten Windows-Rechner mit Roon getestet.
+- One single EXE (about 2 MB), no installation, no runtime
+- Takes no focus, does not show up in the taskbar or Alt+Tab
+- Sharp at any Windows scaling (per-monitor DPI)
+- Controlled from the panel itself and from the tray icon; settings are saved
 
-## Benutzung
+> **Status:** Tested on Windows 11 Pro with Roon 2.75 (build 1727, production), December 2026.
+> The star rating uses Roon's *unofficial* internal protocol (see [Star rating](#star-rating)).
 
-1. `RoonNowPlaying.exe` starten.
-   - SmartScreen-Warnung (unsignierte EXE): „Weitere Informationen“, dann „Trotzdem ausführen“.
-   - Firewall-Abfrage: Zugriff für **private Netzwerke** erlauben, sonst wird der Core nicht gefunden.
-2. In Roon unter **Einstellungen → Erweiterungen** bei „Now Playing Overlay“ auf **Aktivieren** klicken
-   (einmalig, die Freigabe wird gespeichert).
-3. Das Programm läuft im Infobereich der Taskleiste (ggf. über den Pfeil ^):
-   - **Rechtsklick:** Menü mit Modus, Position (6 Positionen + Mitte), Monitor, Zone, Einblenddauer,
-     Größe, Abstand zum Rand, Fortschrittsbalken, Autostart, Demo-Modus
-   - **Linksklick** oder **Strg+Alt+N:** Overlay sofort ein- oder ausblenden
-   - **Maus über dem Symbol:** Panel wird angezeigt, solange die Maus dort bleibt
-4. Auf dem Panel:
-   - **Klick auf die Karte:** Roon in den Vordergrund holen bzw. starten
-     (gesucht wird `Roon.exe` unter `%LOCALAPPDATA%\Roon\Application`)
-   - **Listen-Button (oben rechts):** Wiedergabeliste klappt hinter dem Panel heraus (nach oben bzw. nach unten,
-     wenn das Panel oben sitzt); Klick auf einen Titel spielt ab dort, Mausrad scrollt
-   - **Lautsprecher-Button (unten rechts, auf Höhe der Bedienzeile):** Wiedergabegerät (Zone) wählen, dessen Infos das Panel zeigt
-   - Erneuter Klick auf den Button oder ein Klick daneben klappt die Liste wieder zu
-   - **⏮ ⏯ ⏭:** Zurück, Play/Pause, Vor (nicht verfügbare Aktionen sind abgeblendet)
-   - **Lautstärke:** Regler ziehen oder klicken, Lautsprechersymbol schaltet stumm,
-     Mausrad über dem Panel ändert die Lautstärke. Geräte ohne festen Wert zeigen −/+.
-     Bei gruppierten Zonen werden alle Ausgänge anteilig mitgeregelt.
-   - Die Buttons links und rechts erscheinen erst, wenn die Maus an den jeweiligen Rand kommt:
-     die Karte wächst dann auf dieser Seite (am Bildschirmrand rückt sie dafür etwas nach innen).
-     Eine hauchdünne senkrechte Linie an der Kante zeigt die Stelle.
-   - **Pinnnadel (oben links):** senkrecht = dauerhaft anzeigen, schräg = automatisch ausblenden
-   - **Monitor-Button (unten links, auf Höhe der Sterne):** Monitor wählen, auf dem das Panel erscheint
-   - **Sterne unter dem Cover:** Bewertung 1–5. Klick auf einen Stern setzt die Stufe, Klick auf
-     die aktuelle Stufe entfernt sie. Gespeichert als Roon-Tags „Rating: 1“ … „Rating: 5“ über das
-     *inoffizielle* interne Protokoll der Roon-App (TCP 9332); fehlende Tags legt das Panel an.
-     Titel außerhalb der Bibliothek zeigen „nicht in Bibliothek“ – das Panel fügt **niemals**
-     etwas zur Bibliothek hinzu.
-   - **Lange Zeilen** enden mit „…“; mit der Maus darüber läuft der Rest durch.
-   - Solange die Maus über dem Panel ist, bleibt es sichtbar
+## Getting started
 
-Einstellungen, Roon-Kopplung und `log.txt` liegen in `%APPDATA%\RoonNowPlayingOverlay`.
-Liegt eine `config.json` neben der EXE, wird stattdessen dieser Ordner benutzt (portabler Betrieb).
+1. Start `RoonNowPlaying.exe`.
+   - SmartScreen warning (unsigned EXE): "More info" → "Run anyway".
+   - Firewall prompt: allow access on **private networks**, otherwise the Core will not be found.
+2. In Roon, go to **Settings → Extensions** and click **Enable** for "Now Playing Overlay"
+   (once; the pairing is saved).
+3. The app lives in the notification area of the taskbar (possibly behind the ^ arrow):
+   - **Right-click:** menu with mode, position (6 positions + centre), monitor, zone, display time,
+     size, distance to the edge, progress bar, start with Windows, demo mode
+   - **Left-click** or **Ctrl+Alt+N:** show or hide the panel right away
+   - **Hovering over the icon:** the panel is shown for as long as the mouse stays there
 
-### config.json
+The menus (tray and panel) are in German.
 
-| Schlüssel | Bedeutung | Standard |
-|---|---|---|
-| `mode` | `toast` (bei neuem Titel) oder `persistent` (dauerhaft) | `toast` |
-| `corner` | `top-left`, `top-center`, `top-right`, `bottom-left`, `bottom-center`, `bottom-right`, `center` | `bottom-right` |
-| `margin` | Abstand zum Rand in px | `24` |
-| `monitor` | Gerätename, z. B. `\\.\DISPLAY2`; `null` = Hauptmonitor | `null` |
-| `toast_seconds` | Einblenddauer | `7` |
-| `zone` | Zonenname; `null` = automatisch die spielende Zone | `null` |
-| `show_progress` | Fortschrittsbalken | `true` |
-| `hide_when_paused` | im Dauerhaft-Modus bei Pause ausblenden | `false` |
-| `size_percent` | Größe zusätzlich zur Windows-Skalierung | `100` |
-| `hotkey` | z. B. `Ctrl+Alt+N`, `Ctrl+Shift+F9` | `Ctrl+Alt+N` |
+## The panel
 
-## Aufbau
-
-| Datei | Inhalt |
+| Area | Function |
 |---|---|
-| `src/app.rs` | Windows-Teil: Layered Window, Animation, Tray-Menü, Hotkey, Autostart |
-| `src/roon.rs` | Hintergrund-Thread (tokio): Core-Suche (SOOD), Kopplung, Zonen-Abo, Cover |
-| `src/render.rs` | Zeichnet die Karte (tiny-skia + ab_glyph), plattformunabhängig |
-| `src/config.rs`, `src/model.rs`, `src/demo.rs` | Einstellungen, Datenmodell, Demo-Modus |
-| `assets/` | Symbol, Manifest (DPI), Versionsinfo |
-| `examples/render_test.rs` | Rendert Beispielkarten als PNG (zum Testen unter Linux) |
+| Click on the card | Brings Roon to the front, or starts it (`%LOCALAPPDATA%\Roon\Application\Roon.exe`) |
+| Title, artist, album | Long lines end with "…"; hovering over a line scrolls the rest |
+| Time row | Position and track length next to the progress bar |
+| ⏮ ⏯ ⏭ | Previous, play/pause, next (dimmed when Roon does not allow it) |
+| Volume | Drag or click the slider, the speaker icon mutes, the mouse wheel over the panel changes the volume. Devices without a fixed value show −/+. Grouped zones are adjusted proportionally. |
+| Stars below the cover | Track rating, see [Star rating](#star-rating) |
+| Left edge | **Pin** (top): upright = always visible, tilted = hide automatically. **Monitor** (bottom): choose the screen |
+| Right edge | **Queue** (top): upcoming tracks, a click plays from there. **Output** (bottom): choose the zone whose information the panel shows |
 
-Die Roon-Anbindung nutzt die Crates [`roon-api`](https://crates.io/crates/roon-api) und `roon-sood`.
-`src/internal.rs` ist ein minimaler Client für Roons internes Protokoll, portiert aus
-[arthursoares/roon-api-reverse-engineering](https://github.com/arthursoares/roon-api-reverse-engineering) und
-[Vulkandr/roon-library-controls](https://github.com/Vulkandr/roon-library-controls) (beide MIT). Inoffiziell:
-kann mit jedem Roon-Update brechen.
+The buttons on the left and right only appear when the mouse reaches that edge: the card then grows
+on that side (near the screen edge it moves inwards a little). A hairline at the card edge marks the
+spot. Queue, zone and monitor lists unfold from behind the panel in the same style; clicking the button
+again or anywhere else closes them. While the mouse is over the panel, it stays visible.
 
-`vendor/roon-api` ist eine lokale Kopie von roon-api 0.5.3 (MIT/Apache-2.0), ergänzt um
-`Transport::get_queue` und `Transport::play_from_here`; eingebunden über `[patch.crates-io]`.
+## Star rating
 
-## Bauen
+Roon has no per-track star ratings (only heart and ban), and its official extension
+API cannot read or write tags. The panel therefore uses **Roon's internal protocol**, the one the Roon
+desktop app itself uses (TCP port 9332 on the Core):
 
-### Unter Windows
+- A rating of *k* stars is stored as the Roon tag **"Rating: k"** (1–5). In Roon you can browse and
+  focus on these tags.
+- A click on star *k* sets that rating and removes any other "Rating:" tag from the track. A click on
+  the current rating removes it. Missing tags are created the first time they are needed.
+- **The panel never adds anything to your library.** Tracks that are not in the library show
+  "nicht in Bibliothek" (not in library) instead of stars, and nothing is changed.
+- Before changing anything, the panel checks that the track playing in the Core is the one it shows
+  (title, and length if known). Otherwise it does nothing.
+- Each action opens a short connection to the Core and closes it again right away. Every step is
+  written to the log.
+
+**Please note:** this protocol is not a public API. Roon may change it with any update, and Roon Labs
+has pointed out that misuse can waste memory or CPU on the Core. If the stars disappear after a Roon
+update, the protocol has probably changed; the rest of the panel keeps working because it uses the
+official extension API. The protocol work is based on
+[roon-api-reverse-engineering](https://github.com/arthursoares/roon-api-reverse-engineering) by
+Arthur Soares and [roon-library-controls](https://github.com/Vulkandr/roon-library-controls) by
+Vulkandr (both MIT), see [Credits](#credits).
+
+## Settings and files
+
+Settings, Roon pairing and `log.txt` are stored in `%APPDATA%\RoonNowPlayingOverlay`
+(tray menu → "Einstellungsordner öffnen"). If a `config.json` sits next to the EXE, that folder is used
+instead (portable mode).
+
+| Key in `config.json` | Meaning | Default |
+|---|---|---|
+| `mode` | `toast` (show on new track) or `persistent` (always) | `toast` |
+| `corner` | `top-left`, `top-center`, `top-right`, `bottom-left`, `bottom-center`, `bottom-right`, `center` | `bottom-right` |
+| `margin` | Distance from the screen edge in px (to the compact card) | `24` |
+| `monitor` | Device name, e.g. `\\.\DISPLAY2`; `null` = primary monitor | `null` |
+| `toast_seconds` | How long the panel stays after a track change | `7` |
+| `zone` | Zone name; `null` = automatically the zone that is playing | `null` |
+| `show_progress` | Time row with progress bar | `true` |
+| `hide_when_paused` | In persistent mode: hide while paused | `false` |
+| `size_percent` | Size on top of Windows scaling | `100` |
+| `hotkey` | e.g. `Ctrl+Alt+N`, `Ctrl+Shift+F9` | `Ctrl+Alt+N` |
+
+## Project layout
+
+| Path | Content |
+|---|---|
+| `src/app.rs` | Windows part: layered windows, animations, tray menu, hotkey, mouse, lists |
+| `src/roon.rs` | Background thread (tokio): Core discovery (SOOD), pairing, zones, queue, cover art, controls |
+| `src/internal.rs` | Minimal client for Roon's internal protocol: rating read/write via tags |
+| `src/render.rs` | Draws card and lists (tiny-skia + ab_glyph), platform independent |
+| `src/config.rs`, `src/model.rs`, `src/demo.rs` | Settings, data model, demo mode |
+| `vendor/roon-api` | Copy of `roon-api` 0.5.3 with `get_queue` and `play_from_here` added |
+| `assets/` | Icon, manifest (DPI), version info |
+| `examples/` | Render test (PNG) and tests of the internal protocol against a fake Core |
+| `tools/fake-core/` | Small Python fake Cores for those tests |
+
+Code comments are in German.
+
+## Building
+
+### On Windows
 
 ```
-rustup target add x86_64-pc-windows-gnu   # oder MSVC-Standardtoolchain
-cargo build --release
+rustup target add x86_64-pc-windows-gnu
+cargo build --release --target x86_64-pc-windows-gnu
 ```
 
-Symbol, Manifest und Versionsinfo werden nur beim GNU-Target eingebunden (`build.rs` ruft
-`x86_64-w64-mingw32-windres` auf). Ohne sie läuft das Programm trotzdem; die DPI-Einstellung wird
-zusätzlich zur Laufzeit gesetzt.
+Icon, manifest and version info are only linked for the GNU target (`build.rs` calls
+`x86_64-w64-mingw32-windres`). Without them the program still works; DPI awareness is also set at
+runtime.
 
-### Cross-Compile unter Linux (so wurde die EXE gebaut)
-
-Mit rustup:
+### Cross-compiling on Linux (how the EXE is built)
 
 ```
 rustup target add x86_64-pc-windows-gnu
@@ -114,9 +129,9 @@ sudo apt install gcc-mingw-w64-x86-64
 cargo build --release --target x86_64-pc-windows-gnu
 ```
 
-Ohne Zugriff auf `static.rust-lang.org` ging es mit den Ubuntu-Paketen `rustc-1.97 cargo-1.97 rust-1.97-src`
-und `-Z build-std`. Dazu muss in der Paketquelle `library/std/Cargo.toml` die Windows-Abhängigkeit, die Debian
-entfernt hat, wieder ergänzt werden:
+Without access to `static.rust-lang.org`, the Ubuntu packages `rustc-1.97 cargo-1.97 rust-1.97-src`
+together with `-Z build-std` work. Debian removed the Windows dependency from the packaged
+`library/std/Cargo.toml`; add it back:
 
 ```toml
 [target.'cfg(windows)'.dependencies.windows-link]
@@ -128,4 +143,33 @@ RUSTC=/usr/bin/rustc-1.97 RUSTC_BOOTSTRAP=1 cargo-1.97 build --release \
   -Z build-std=std,panic_abort --target x86_64-pc-windows-gnu
 ```
 
-Ergebnis: `target/x86_64-pc-windows-gnu/release/roon-nowplaying.exe`
+Result: `target/x86_64-pc-windows-gnu/release/roon-nowplaying.exe`
+
+### Tests (Linux)
+
+```
+cargo test --lib                                   # encoding, broker id, object graph, tag names
+cargo run --release --example render_test          # renders sample cards to /tmp/card*.png
+python3 tools/fake-core/fakecore_rating.py lib &   # fake Core on 127.0.0.1:9332
+cargo run --release --example rating_test          # read/set/remove a rating against it
+```
+
+`fakecore_read.py` and `fakecore_write.py` belong to the examples `internal_test` and
+`internal_write_test`. The fake Cores only check that the panel's messages are encoded correctly;
+whether a real Core accepts them can only be tested against a real Core.
+
+## Credits
+
+- [roon-api-reverse-engineering](https://github.com/arthursoares/roon-api-reverse-engineering),
+  Copyright (c) 2026 Arthur Soares, MIT License – reverse engineering and documentation of Roon's
+  internal protocol, method catalogue, struct schemas.
+- [roon-library-controls](https://github.com/Vulkandr/roon-library-controls),
+  Copyright (c) 2026 Vulkandr, MIT License – Core-id handshake, track lookup via zones, handling of
+  library and non-library tracks.
+- [roon-rs / roon-api](https://github.com/shin1ohno/roon-rs), Copyright (c) 2026 shin1ohno,
+  MIT OR Apache-2.0 – Rust client for Roon's official extension API (vendored in `vendor/roon-api`).
+
+The full license texts and a list of all other Rust crates used are in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+Roon is a trademark of Roon Labs LLC. This project is not affiliated with or endorsed by Roon Labs.
