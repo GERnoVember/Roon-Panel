@@ -13,6 +13,7 @@ BEGIN
     BEGIN
       VALUE "FileDescription", "Roon Now Playing Overlay"
       VALUE "ProductName", "Roon Now Playing Overlay"
+      VALUE "LegalCopyright", "Copyright (c) 2026 GERnoVember, MIT License"
       VALUE "FileVersion", "0.11.0"
       VALUE "ProductVersion", "0.11.0"
       VALUE "OriginalFilename", "RoonNowPlaying.exe"

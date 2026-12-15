@@ -172,4 +172,9 @@ whether a real Core accepts them can only be tested against a real Core.
 The full license texts and a list of all other Rust crates used are in
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
+## License
+
+[MIT](LICENSE) © 2026 GERnoVember. Third-party code keeps its own license, see
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
 Roon is a trademark of Roon Labs LLC. This project is not affiliated with or endorsed by Roon Labs.

@@ -170,5 +170,10 @@ ein echter Core sie annimmt, lässt sich nur am echten Core testen.
 Die vollständigen Lizenztexte und eine Liste aller weiteren verwendeten Rust-Bibliotheken stehen in
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
+## Lizenz
+
+[MIT](LICENSE) © 2026 GERnoVember. Fremder Code behält seine eigene Lizenz, siehe
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
 Roon ist eine Marke von Roon Labs LLC. Dieses Projekt steht in keiner Verbindung zu Roon Labs und wird
 von Roon Labs weder unterstützt noch empfohlen.
