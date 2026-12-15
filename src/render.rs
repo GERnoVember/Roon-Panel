@@ -28,7 +28,8 @@ const COVER_X: f32 = COL_L_X + BTN + PAD;
 const COVER_Y: f32 = CARD_Y + PAD;
 const BTN_X: f32 = CARD_X + CARD_W - PAD - BTN;
 const BTN_TOP_Y: f32 = COVER_Y;
-const BTN_BOTTOM_Y: f32 = COVER_Y + COVER - BTN;
+// unten: auf Höhe der Sternezeile (= Bedienzeile)
+const BTN_BOTTOM_Y: f32 = CARD_Y + 130.0 - BTN / 2.0;
 const TEXT_X: f32 = COVER_X + COVER + GAP;
 const TEXT_R: f32 = BTN_X - 12.0;
 // Textzeilen (Grundlinien) und Zeitzeile
@@ -392,6 +393,9 @@ pub enum Hit {
     Line(u8),
     /// Stern 1–5
     Star(u8),
+    /// Rand-Spalte links/rechts (ohne Button) – blendet die Buttons ein
+    EdgeL,
+    EdgeR,
 }
 
 /// Lauftext-Versatz (logische Pixel) nach `t` Sekunden Hover bei `overflow` Pixeln Überlänge:
@@ -435,6 +439,12 @@ pub fn hit_test(x: f32, y: f32, text_off: f32) -> Hit {
         if inside(bx - 3.0, by - 3.0, bw + 6.0, bh + 6.0) {
             return h;
         }
+    }
+    if x < COVER_X - 4.0 {
+        return Hit::EdgeL;
+    }
+    if x > TEXT_R + 4.0 {
+        return Hit::EdgeR;
     }
     for k in 0..5u8 {
         let cx = STAR_X0 + k as f32 * STAR_DX;
@@ -518,6 +528,8 @@ pub struct View<'a> {
     pub rating: RatingView,
     /// Lauftext: (Zeile, Sekunden seit Hover-Beginn)
     pub marquee: Option<(u8, f32)>,
+    /// Sichtbarkeit der Button-Spalten links/rechts (0 = nur Griff, 1 = Buttons)
+    pub cols: [f32; 2],
 }
 
 #[derive(Clone, Debug)]
@@ -823,16 +835,31 @@ impl Renderer {
             }
         }
 
-        // Buttons: links Anpinnen/Monitor, rechts Wiedergabeliste/Ausgabegerät
+        // Griffe: zeigen an, dass am Rand Buttons erscheinen
+        for (i, gx) in [(0, COL_L_X + BTN / 2.0), (1, BTN_X + BTN / 2.0)] {
+            let ga = ((1.0 - v.cols[i]) * 70.0) as u8;
+            if ga > 2 {
+                let (w, h) = (3.0 * s, 22.0 * s);
+                let gy = (COVER_Y + COVER / 2.0) * s - h / 2.0;
+                fill(&mut pm, &rrect(gx * s - w / 2.0, gy, w, h, w / 2.0), &paint(255, 255, 255, ga));
+            }
+        }
+
+        // Buttons: links Anpinnen/Monitor, rechts Wiedergabeliste/Ausgabegerät (nur bei Hover am Rand)
         for h in [Hit::Pin, Hit::Monitor, Hit::Queue, Hit::Source] {
+            let col = if matches!(h, Hit::Pin | Hit::Monitor) { v.cols[0] } else { v.cols[1] };
+            if col <= 0.01 {
+                continue;
+            }
+            let k = |a: u8| (a as f32 * col) as u8;
             let (bx, by, bw, bh) = button_rect(h).unwrap();
             let pinned_lit = h == Hit::Pin && v.pinned;
             let lit = v.hover == h || v.active == h;
             if lit || pinned_lit {
                 let a = if lit { 32 } else { 22 };
-                fill(&mut pm, &rrect(bx * s, by * s, bw * s, bh * s, 7.0 * s), &paint(255, 255, 255, a));
+                fill(&mut pm, &rrect(bx * s, by * s, bw * s, bh * s, 7.0 * s), &paint(255, 255, 255, k(a)));
             }
-            let a = if lit { 255 } else if pinned_lit { 230 } else { 150 };
+            let a = k(if lit { 255 } else if pinned_lit { 230 } else { 150 });
             let (icx, icy) = ((bx + bw / 2.0) * s, (by + bh / 2.0) * s);
             match h {
                 Hit::Pin => icon_pin(&mut pm, icx, icy, s, v.pinned, a),

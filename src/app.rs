@@ -36,6 +36,7 @@ const NIN_KEYSELECT_: u32 = WM_USER + 1;
 const TIMER_TICK: usize = 1;
 const TIMER_ANIM: usize = 2;
 const TIMER_MARQUEE: usize = 3;
+const TIMER_FADE: usize = 4;
 const HOTKEY_ID: i32 = 1;
 const CMD_BASE: usize = 1000;
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -546,6 +547,9 @@ struct App {
     /// Überlänge der drei Textzeilen (für den Lauftext)
     line_overflow: [f32; 3],
     marquee: Option<(u8, Instant)>,
+    /// Sichtbarkeit der Button-Spalten links/rechts (Überblenden)
+    cols: [f32; 2],
+    fade_at: Instant,
     /// Regler wird gezogen (Anteil 0..1)
     vol_drag: Option<f32>,
     /// nach dem Loslassen kurz den gezogenen Wert zeigen, bis Roon nachzieht
@@ -805,6 +809,7 @@ impl App {
                     pinned: self.cfg.mode == Mode::Persistent,
                     rating: self.rating_view,
                     marquee: self.marquee.map(|(l, t0)| (l, t0.elapsed().as_secs_f32())),
+                    cols: self.cols,
                 };
                 let ov = [0u8, 1, 2].map(|l| self.renderer.line_overflow(&view, l));
                 let pm = self.renderer.render(&view, s);
@@ -827,6 +832,7 @@ impl App {
                     pinned: self.cfg.mode == Mode::Persistent,
                     rating: RatingView::Hidden,
                     marquee: None,
+                    cols: self.cols,
                 };
                 self.renderer.render(&view, s)
             }
@@ -1287,6 +1293,7 @@ impl App {
         if h != self.hover {
             self.hover = h;
             self.update_marquee();
+            self.update_cols();
             self.redraw();
             self.update_visibility();
         }
@@ -1307,6 +1314,7 @@ impl App {
         if self.hover != Hit::None {
             self.hover = Hit::None;
             self.update_marquee();
+            self.update_cols();
             self.grace();
             self.redraw();
             self.update_visibility();
@@ -1373,7 +1381,7 @@ impl App {
             Hit::Mute => self.toggle_mute(),
             Hit::VolDown => self.step_volume(-1),
             Hit::VolUp => self.step_volume(1),
-            Hit::Volume | Hit::None => {}
+            Hit::Volume | Hit::None | Hit::EdgeL | Hit::EdgeR => {}
         }
     }
 
@@ -1503,6 +1511,45 @@ impl App {
                 self.request_rating();
             }
             Err(_) => self.rating_view = RatingView::Hidden,
+        }
+        if self.anim.value > 0.0 {
+            self.redraw();
+        }
+    }
+
+    // ------------------------------------------------ Button-Spalten am Rand
+
+    fn col_targets(&self) -> [f32; 2] {
+        let open = |k: DrawerKind| self.dr.open && self.dr.kind == k;
+        let left = matches!(self.hover, Hit::Pin | Hit::Monitor | Hit::EdgeL) || open(DrawerKind::Monitors);
+        let right = matches!(self.hover, Hit::Queue | Hit::Source | Hit::EdgeR)
+            || open(DrawerKind::Queue)
+            || open(DrawerKind::Zones);
+        [left as u8 as f32, right as u8 as f32]
+    }
+
+    fn update_cols(&mut self) {
+        if self.col_targets() != self.cols {
+            self.fade_at = Instant::now();
+            unsafe {
+                SetTimer(Some(self.ctrl), TIMER_FADE, 16, None);
+            }
+        }
+    }
+
+    fn fade_step(&mut self) {
+        let step = self.fade_at.elapsed().as_secs_f32() / 0.15;
+        self.fade_at = Instant::now();
+        let target = self.col_targets();
+        for i in 0..2 {
+            let d = target[i] - self.cols[i];
+            self.cols[i] += d.clamp(-step, step);
+        }
+        if self.cols == target || self.anim.value <= 0.0 {
+            self.cols = target;
+            unsafe {
+                let _ = KillTimer(Some(self.ctrl), TIMER_FADE);
+            }
         }
         if self.anim.value > 0.0 {
             self.redraw();
@@ -1736,6 +1783,7 @@ impl App {
         }
         self.redraw();
         self.update_visibility();
+        self.update_cols();
     }
 
     fn close_drawer(&mut self) {
@@ -1751,6 +1799,7 @@ impl App {
         self.dr.hover = None;
         self.dr.anim.go(0.0, 0.18);
         self.start_anim_timer();
+        self.update_cols();
         self.grace();
         if self.anim.value > 0.0 {
             self.redraw();
@@ -2062,7 +2111,7 @@ unsafe extern "system" fn overlay_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
             LRESULT(0)
         }
         WM_SETCURSOR => {
-            let over = with_app(|a| a.hover != Hit::None).unwrap_or(false);
+            let over = with_app(|a| !matches!(a.hover, Hit::None | Hit::EdgeL | Hit::EdgeR)).unwrap_or(false);
             if over {
                 unsafe {
                     if let Ok(c) = LoadCursorW(None, IDC_HAND) {
@@ -2173,6 +2222,7 @@ unsafe extern "system" fn ctrl_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             TIMER_TICK => with_app(|a| a.tick()).is_some(),
             TIMER_ANIM => with_app(|a| a.anim_step()).is_some(),
             TIMER_MARQUEE => with_app(|a| a.marquee_step()).is_some(),
+            TIMER_FADE => with_app(|a| a.fade_step()).is_some(),
             _ => false,
         },
         WM_DISPLAYCHANGE | WM_SETTINGCHANGE | WM_DPICHANGED => {
@@ -2371,6 +2421,8 @@ pub fn run() {
             demo_ratings: HashMap::new(),
             line_overflow: [0.0; 3],
             marquee: None,
+            cols: [0.0; 2],
+            fade_at: Instant::now(),
             vol_drag: None,
             vol_hold: None,
             vol_sent: Instant::now(),

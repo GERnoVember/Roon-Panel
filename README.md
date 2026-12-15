@@ -34,14 +34,16 @@ Bildschirmposition. Es blendet sich entweder nur bei einem neuen Titel ein oder 
      (gesucht wird `Roon.exe` unter `%LOCALAPPDATA%\Roon\Application`)
    - **Listen-Button (oben rechts):** Wiedergabeliste klappt hinter dem Panel heraus (nach oben bzw. nach unten,
      wenn das Panel oben sitzt); Klick auf einen Titel spielt ab dort, Mausrad scrollt
-   - **Lautsprecher-Button (unten rechts):** Wiedergabegerät (Zone) wählen, dessen Infos das Panel zeigt
+   - **Lautsprecher-Button (unten rechts, auf Höhe der Bedienzeile):** Wiedergabegerät (Zone) wählen, dessen Infos das Panel zeigt
    - Erneuter Klick auf den Button oder ein Klick daneben klappt die Liste wieder zu
    - **⏮ ⏯ ⏭:** Zurück, Play/Pause, Vor (nicht verfügbare Aktionen sind abgeblendet)
    - **Lautstärke:** Regler ziehen oder klicken, Lautsprechersymbol schaltet stumm,
      Mausrad über dem Panel ändert die Lautstärke. Geräte ohne festen Wert zeigen −/+.
      Bei gruppierten Zonen werden alle Ausgänge anteilig mitgeregelt.
+   - Die Buttons links und rechts erscheinen erst, wenn die Maus an den jeweiligen Rand kommt;
+     ein kleiner senkrechter Griff zeigt die Stelle.
    - **Pinnnadel (oben links):** senkrecht = dauerhaft anzeigen, schräg = automatisch ausblenden
-   - **Monitor-Button (unten links):** Monitor wählen, auf dem das Panel erscheint
+   - **Monitor-Button (unten links, auf Höhe der Sterne):** Monitor wählen, auf dem das Panel erscheint
    - **Sterne unter dem Cover:** Bewertung 1–5. Klick auf einen Stern setzt die Stufe, Klick auf
      die aktuelle Stufe entfernt sie. Gespeichert als Roon-Tags „Rating: 1“ … „Rating: 5“ über das
      *inoffizielle* interne Protokoll der Roon-App (TCP 9332); fehlende Tags legt das Panel an.
