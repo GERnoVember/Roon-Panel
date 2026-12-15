@@ -837,11 +837,14 @@ impl Renderer {
 
         // Griffe: zeigen an, dass am Rand Buttons erscheinen
         for (i, gx) in [(0, COL_L_X + BTN / 2.0), (1, BTN_X + BTN / 2.0)] {
-            let ga = ((1.0 - v.cols[i]) * 70.0) as u8;
+            // hauchdünne Linie: 1 Gerätepixel breit, kurz, blass
+            let ga = ((1.0 - v.cols[i]) * 45.0) as u8;
             if ga > 2 {
-                let (w, h) = (3.0 * s, 22.0 * s);
-                let gy = (COVER_Y + COVER / 2.0) * s - h / 2.0;
-                fill(&mut pm, &rrect(gx * s - w / 2.0, gy, w, h, w / 2.0), &paint(255, 255, 255, ga));
+                let h = (14.0 * s).round();
+                let gy = ((COVER_Y + COVER / 2.0) * s - h / 2.0).round();
+                if let Some(r) = tiny_skia::Rect::from_xywh((gx * s).round(), gy, 1.0, h) {
+                    pm.fill_rect(r, &paint(255, 255, 255, ga), Transform::identity(), None);
+                }
             }
         }
 
