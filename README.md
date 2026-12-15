@@ -40,8 +40,9 @@ Bildschirmposition. Es blendet sich entweder nur bei einem neuen Titel ein oder 
    - **Lautstärke:** Regler ziehen oder klicken, Lautsprechersymbol schaltet stumm,
      Mausrad über dem Panel ändert die Lautstärke. Geräte ohne festen Wert zeigen −/+.
      Bei gruppierten Zonen werden alle Ausgänge anteilig mitgeregelt.
-   - Die Buttons links und rechts erscheinen erst, wenn die Maus an den jeweiligen Rand kommt;
-     eine hauchdünne senkrechte Linie zeigt die Stelle.
+   - Die Buttons links und rechts erscheinen erst, wenn die Maus an den jeweiligen Rand kommt:
+     die Karte wächst dann auf dieser Seite (am Bildschirmrand rückt sie dafür etwas nach innen).
+     Eine hauchdünne senkrechte Linie an der Kante zeigt die Stelle.
    - **Pinnnadel (oben links):** senkrecht = dauerhaft anzeigen, schräg = automatisch ausblenden
    - **Monitor-Button (unten links, auf Höhe der Sterne):** Monitor wählen, auf dem das Panel erscheint
    - **Sterne unter dem Cover:** Bewertung 1–5. Klick auf einen Stern setzt die Stufe, Klick auf

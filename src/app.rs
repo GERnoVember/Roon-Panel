@@ -436,6 +436,10 @@ struct Placement {
     scale: f32,
     vdir: i32,
     work: RECT,
+    /// So weit muss das Panel nach rechts/links rücken, wenn die linke/rechte
+    /// Button-Spalte ausgeklappt ist und sonst aus dem Bildschirm ragen würde
+    push_l: i32,
+    push_r: i32,
 }
 
 struct Anim {
@@ -761,19 +765,30 @@ impl App {
         let scale = dpi as f32 / 96.0 * self.cfg.size_percent as f32 / 100.0;
         let (w, h) = render::size_for(scale);
         let (w, h) = (w as i32, h as i32);
-        let m = ((self.cfg.margin as f32 - render::CARD_X) * scale).round() as i32;
+        // Abstand gilt für die eingeklappte Karte (Ruhezustand)
+        let margin = (self.cfg.margin as f32 * scale).round() as i32;
+        let cx0 = (render::CARD_X0_MIN * scale).round() as i32;
+        let cx1 = (render::CARD_X1_MIN * scale).round() as i32;
         let c = self.cfg.corner;
         let x = match c.h() {
-            -1 => work.left + m,
-            1 => work.right - w - m,
-            _ => work.left + (work.right - work.left - w) / 2,
+            -1 => work.left + margin - cx0,
+            1 => work.right - margin - cx1,
+            _ => work.left + (work.right - work.left) / 2 - (cx0 + cx1) / 2,
         };
+        // Ausgeklappt reicht die Karte von CARD_X bis CARD_X + CARD_W
+        let edge = (4.0 * scale).round() as i32;
+        let full_l = x + (render::CARD_X * scale).round() as i32;
+        let full_r = x + ((render::CARD_X + render::CARD_W) * scale).round() as i32;
+        let push_l = (work.left + edge - full_l).max(0);
+        let push_r = (full_r - (work.right - edge)).max(0);
+        let m = ((self.cfg.margin as f32 - render::CARD_Y) * scale).round() as i32;
         let y = match c.v() {
             -1 => work.top + m,
             1 => work.bottom - h - m,
             _ => work.top + (work.bottom - work.top - h) / 2,
         };
-        Placement { x, y, scale, vdir: c.v(), work }
+        let _ = w;
+        Placement { x, y, scale, vdir: c.v(), work, push_l, push_r }
     }
 
     fn redraw(&mut self) {
@@ -841,11 +856,16 @@ impl App {
         self.present();
     }
 
+    /// Seitliche Verschiebung, damit ausgeklappte Spalten im Bildschirm bleiben
+    fn shift_x(&self) -> i32 {
+        (self.place.push_l as f32 * self.cols[0] - self.place.push_r as f32 * self.cols[1]).round() as i32
+    }
+
     fn present(&self) {
         let Some(sf) = &self.surface else { return };
         let e = self.anim.eased();
         let dy = (self.place.vdir as f32 * (1.0 - e) * SLIDE * self.place.scale).round() as i32;
-        let pt = POINT { x: self.place.x, y: self.place.y + dy };
+        let pt = POINT { x: self.place.x + self.shift_x(), y: self.place.y + dy };
         let size = SIZE { cx: sf.w, cy: sf.h };
         let src = POINT { x: 0, y: 0 };
         let blend = BLENDFUNCTION {
@@ -1126,7 +1146,7 @@ impl App {
         let has_row = self.cfg.show_progress
             && zone.and_then(|z| z.track.as_ref()).is_some_and(|t| t.length.is_some())
             || self.cfg.show_progress && zone.is_some_and(|z| z.seek.is_some());
-        let h = render::hit_test(x, y, render::text_offset(has_row));
+        let h = render::hit_test(x, y, render::text_offset(has_row), self.cols);
         match h {
             Hit::Prev | Hit::PlayPause | Hit::Next if zone.is_none() => Hit::Card,
             Hit::Star(_) if !matches!(self.rating_view, RatingView::Stars(_)) || self.rating_busy => Hit::Card,
@@ -1554,6 +1574,9 @@ impl App {
         if self.anim.value > 0.0 {
             self.redraw();
         }
+        if self.dr.open || self.dr.anim.running {
+            self.drawer_redraw();
+        }
     }
 
     // ------------------------------------------------ Lauftext
@@ -1711,6 +1734,8 @@ impl App {
             hover: self.dr.hover,
             opens_up: self.dr.opens_up,
             mark: if self.dr.kind == DrawerKind::Queue { Mark::Play } else { Mark::Check },
+            x0: render::card_bounds(self.cols).0,
+            x1: render::card_bounds(self.cols).1,
         };
         let pm = self.renderer.render_list(&view, self.dr.scale);
         blit(&pm, &mut self.dr.surface);
@@ -1724,10 +1749,11 @@ impl App {
         let e = self.dr.anim.eased();
         let full = sf.h;
         let vis = ((full as f32) * e).round().max(1.0) as i32;
+        let dx = self.dr.x + self.shift_x();
         let (pt, src) = if self.dr.opens_up {
-            (POINT { x: self.dr.x, y: self.dr.y + full - vis }, POINT { x: 0, y: 0 })
+            (POINT { x: dx, y: self.dr.y + full - vis }, POINT { x: 0, y: 0 })
         } else {
-            (POINT { x: self.dr.x, y: self.dr.y }, POINT { x: 0, y: full - vis })
+            (POINT { x: dx, y: self.dr.y }, POINT { x: 0, y: full - vis })
         };
         let size = SIZE { cx: sf.w, cy: vis };
         let blend = BLENDFUNCTION {
@@ -1813,7 +1839,8 @@ impl App {
         }
         let x = (lp.0 & 0xFFFF) as i16 as f32 / self.dr.scale;
         let y = ((lp.0 >> 16) & 0xFFFF) as i16 as f32 / self.dr.scale;
-        render::list_hit(x, y, self.dr.rows.len(), self.dr.visible, self.dr.scroll, self.dr.opens_up)
+        let (x0, x1) = render::card_bounds(self.cols);
+        render::list_hit(x, y, self.dr.rows.len(), self.dr.visible, self.dr.scroll, self.dr.opens_up, x0, x1)
             .filter(|&i| self.dr.rows[i].enabled)
     }
 

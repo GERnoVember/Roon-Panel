@@ -32,6 +32,17 @@ const BTN_TOP_Y: f32 = COVER_Y;
 const BTN_BOTTOM_Y: f32 = CARD_Y + 130.0 - BTN / 2.0;
 const TEXT_X: f32 = COVER_X + COVER + GAP;
 const TEXT_R: f32 = BTN_X - 12.0;
+/// Karte im Ruhezustand (Button-Spalten eingeklappt): knapp um Cover und Text
+pub const CARD_X0_MIN: f32 = COVER_X - 14.0;
+pub const CARD_X1_MIN: f32 = TEXT_R + 14.0;
+
+/// Linke/rechte Kartenkante (logisch) je nach Ausklappzustand der Spalten 0..1
+pub fn card_bounds(cols: [f32; 2]) -> (f32, f32) {
+    let x0 = CARD_X0_MIN + (CARD_X - CARD_X0_MIN) * cols[0].clamp(0.0, 1.0);
+    let x1 = CARD_X1_MIN + (CARD_X + CARD_W - CARD_X1_MIN) * cols[1].clamp(0.0, 1.0);
+    (x0, x1)
+}
+
 // Textzeilen (Grundlinien) und Zeitzeile
 const TITLE_B: f32 = CARD_Y + 30.0;
 const ARTIST_B: f32 = CARD_Y + 49.0;
@@ -429,14 +440,16 @@ pub fn volume_frac(x: f32) -> f32 {
 }
 
 /// Trefferprüfung in logischen Koordinaten (relativ zur Fensterecke).
-pub fn hit_test(x: f32, y: f32, text_off: f32) -> Hit {
+pub fn hit_test(x: f32, y: f32, text_off: f32, cols: [f32; 2]) -> Hit {
     let inside = |rx: f32, ry: f32, w: f32, h: f32| x >= rx && x < rx + w && y >= ry && y < ry + h;
-    if !inside(CARD_X, CARD_Y, CARD_W, CARD_H) {
+    let (x0, x1) = card_bounds(cols);
+    if !inside(x0, CARD_Y, x1 - x0, CARD_H) {
         return Hit::None;
     }
     for h in [Hit::Pin, Hit::Monitor, Hit::Queue, Hit::Source] {
+        let col = if matches!(h, Hit::Pin | Hit::Monitor) { cols[0] } else { cols[1] };
         let (bx, by, bw, bh) = button_rect(h).unwrap();
-        if inside(bx - 3.0, by - 3.0, bw + 6.0, bh + 6.0) {
+        if col > 0.5 && inside(bx - 3.0, by - 3.0, bw + 6.0, bh + 6.0) {
             return h;
         }
     }
@@ -552,7 +565,7 @@ pub struct VolView {
 
 pub struct Renderer {
     pub fonts: Option<Fonts>,
-    base: Option<(u32, Pixmap)>,
+    base: Option<((u32, u32, u32), Pixmap)>,
     cover: Option<(String, u32, Pixmap)>,
     list_base: Option<((u32, u32), Pixmap)>,
 }
@@ -716,12 +729,12 @@ fn icon_source(pm: &mut Pixmap, cx: f32, cy: f32, s: f32, a: u8) {
 }
 
 /// Karte (abgerundet, halbtransparent) mit weichem Schatten.
-fn card_with_shadow(w: u32, h: u32, card_h: f32, s: f32) -> Pixmap {
+fn card_with_shadow(w: u32, h: u32, x0: f32, cw: f32, card_h: f32, s: f32) -> Pixmap {
     let mut pm = Pixmap::new(w, h).expect("Pixmap");
     let mut mask = Pixmap::new(w, h).expect("Pixmap");
     fill(
         &mut mask,
-        &rrect(CARD_X * s, (CARD_Y + 5.0) * s, CARD_W * s, card_h * s, 14.0 * s),
+        &rrect(x0 * s, (CARD_Y + 5.0) * s, cw * s, card_h * s, 14.0 * s),
         &paint(0, 0, 0, 255),
     );
     let mut alpha: Vec<u8> = mask.pixels().iter().map(|p| p.alpha()).collect();
@@ -733,7 +746,7 @@ fn card_with_shadow(w: u32, h: u32, card_h: f32, s: f32) -> Pixmap {
         let a = (a as f32 * 0.55) as u8;
         *px = PremultipliedColorU8::from_rgba(0, 0, 0, a).expect("gültig");
     }
-    let card = rrect(CARD_X * s, CARD_Y * s, CARD_W * s, card_h * s, 14.0 * s);
+    let card = rrect(x0 * s, CARD_Y * s, cw * s, card_h * s, 14.0 * s);
     fill(&mut pm, &card, &paint(22, 22, 26, 240));
     pm
 }
@@ -743,15 +756,15 @@ impl Renderer {
         Self { fonts, base: None, cover: None, list_base: None }
     }
 
-    fn base(&mut self, s: f32) -> Pixmap {
-        let key = (s * 1000.0) as u32;
+    fn base(&mut self, s: f32, x0: f32, x1: f32) -> Pixmap {
+        let key = ((s * 1000.0) as u32, (x0 * 10.0) as u32, (x1 * 10.0) as u32);
         if let Some((k, pm)) = &self.base {
             if *k == key {
                 return pm.clone();
             }
         }
         let (w, h) = size_for(s);
-        let pm = card_with_shadow(w, h, CARD_H, s);
+        let pm = card_with_shadow(w, h, x0, x1 - x0, CARD_H, s);
         self.base = Some((key, pm.clone()));
         pm
     }
@@ -775,14 +788,15 @@ impl Renderer {
     }
 
     pub fn render(&mut self, v: &View, s: f32) -> Pixmap {
-        let mut pm = self.base(s);
+        let (x0, x1) = card_bounds(v.cols);
+        let mut pm = self.base(s, x0, x1);
 
         // Rand, beim Überfahren heller
         let half = 0.5 * s;
         let border = rrect(
-            CARD_X * s + half,
+            x0 * s + half,
             CARD_Y * s + half,
-            CARD_W * s - 2.0 * half,
+            (x1 - x0) * s - 2.0 * half,
             CARD_H * s - 2.0 * half,
             14.0 * s - half,
         );
@@ -836,7 +850,7 @@ impl Renderer {
         }
 
         // Griffe: zeigen an, dass am Rand Buttons erscheinen
-        for (i, gx) in [(0, COL_L_X + BTN / 2.0), (1, BTN_X + BTN / 2.0)] {
+        for (i, gx) in [(0, x0 + 5.0), (1, x1 - 6.0)] {
             // hauchdünne Linie: 1 Gerätepixel breit, kurz, blass
             let ga = ((1.0 - v.cols[i]) * 45.0) as u8;
             if ga > 2 {
@@ -1118,6 +1132,9 @@ pub struct ListView<'a> {
     pub hover: Option<usize>,
     pub opens_up: bool,
     pub mark: Mark,
+    /// Kartenkanten (wie das Panel)
+    pub x0: f32,
+    pub x1: f32,
 }
 
 pub fn list_card_h(visible: usize) -> f32 {
@@ -1133,8 +1150,9 @@ fn list_content_top(opens_up: bool) -> f32 {
 }
 
 /// Zeile unter dem Mauszeiger (logische Koordinaten relativ zum Listenfenster).
-pub fn list_hit(x: f32, y: f32, n_rows: usize, visible: usize, scroll: usize, opens_up: bool) -> Option<usize> {
-    if x < CARD_X + 4.0 || x > CARD_X + CARD_W - 4.0 {
+#[allow(clippy::too_many_arguments)]
+pub fn list_hit(x: f32, y: f32, n_rows: usize, visible: usize, scroll: usize, opens_up: bool, x0: f32, x1: f32) -> Option<usize> {
+    if x < x0 + 4.0 || x > x1 - 4.0 {
         return None;
     }
     let top = list_content_top(opens_up) + LIST_HEADER;
@@ -1153,20 +1171,20 @@ impl Renderer {
         let card_h = list_card_h(v.visible);
         let w = (WIN_W * s).round() as u32;
         let h = (list_win_h(v.visible) * s).round() as u32;
-        let key = ((s * 1000.0) as u32, (card_h * 10.0) as u32);
+        let key = ((s * 1000.0) as u32, (card_h * 10.0) as u32 ^ ((v.x0 * 10.0) as u32) << 12 ^ ((v.x1 * 10.0) as u32) << 22);
         let mut pm = match &self.list_base {
             Some((k, pm)) if *k == key => pm.clone(),
             _ => {
-                let pm = card_with_shadow(w, h, card_h, s);
+                let pm = card_with_shadow(w, h, v.x0, v.x1 - v.x0, card_h, s);
                 self.list_base = Some((key, pm.clone()));
                 pm
             }
         };
         let half = 0.5 * s;
         let border = rrect(
-            CARD_X * s + half,
+            v.x0 * s + half,
             CARD_Y * s + half,
-            CARD_W * s - 2.0 * half,
+            (v.x1 - v.x0) * s - 2.0 * half,
             card_h * s - 2.0 * half,
             14.0 * s - half,
         );
@@ -1175,9 +1193,9 @@ impl Renderer {
 
         let fg = [242, 242, 244];
         let top = list_content_top(v.opens_up) * s;
-        let left = (CARD_X + 16.0) * s;
+        let left = (v.x0 + 16.0) * s;
         let scrolling = v.rows.len() > v.visible;
-        let right = (CARD_X + CARD_W - 16.0 - if scrolling { 6.0 } else { 0.0 }) * s;
+        let right = (v.x1 - 16.0 - if scrolling { 6.0 } else { 0.0 }) * s;
 
         // Kopfzeile
         if let Some(f) = &self.fonts {
@@ -1187,7 +1205,7 @@ impl Renderer {
                 f.draw(&mut pm, v.header_detail, 0, 11.0 * s, right - w, top + 22.0 * s, f32::MAX, fg, 0.45);
             }
         }
-        if let Some(r) = tiny_skia::Rect::from_xywh((CARD_X + 12.0) * s, top + (LIST_HEADER - 1.0) * s, (CARD_W - 24.0) * s, s.max(1.0)) {
+        if let Some(r) = tiny_skia::Rect::from_xywh((v.x0 + 12.0) * s, top + (LIST_HEADER - 1.0) * s, ((v.x1 - v.x0) - 24.0) * s, s.max(1.0)) {
             pm.fill_rect(r, &paint(255, 255, 255, 20), Transform::identity(), None);
         }
 
@@ -1200,7 +1218,7 @@ impl Renderer {
             if v.hover == Some(idx) && row.enabled {
                 fill(
                     &mut pm,
-                    &rrect((CARD_X + 6.0) * s, y0 + 1.0 * s, (CARD_W - 12.0) * s, (LIST_ROW - 2.0) * s, 7.0 * s),
+                    &rrect((v.x0 + 6.0) * s, y0 + 1.0 * s, ((v.x1 - v.x0) - 12.0) * s, (LIST_ROW - 2.0) * s, 7.0 * s),
                     &paint(255, 255, 255, 26),
                 );
             }
@@ -1230,7 +1248,7 @@ impl Renderer {
                 }
             }
             let Some(f) = &self.fonts else { continue };
-            let tx = (CARD_X + 34.0) * s;
+            let tx = (v.x0 + 34.0) * s;
             let base = y0 + 20.0 * s;
             let cap = (right - tx) * 0.45;
             let dw = if row.detail.is_empty() { 0.0 } else { f.measure(&row.detail, 0, 12.0 * s).min(cap) };
@@ -1250,7 +1268,7 @@ impl Renderer {
             let th = (track_h * v.visible as f32 / total).max(16.0 * s);
             let max_scroll = (v.rows.len() - v.visible) as f32;
             let ty = track_y + (track_h - th) * (v.scroll as f32 / max_scroll).clamp(0.0, 1.0);
-            fill(&mut pm, &rrect((CARD_X + CARD_W - 10.0) * s, ty, 3.0 * s, th, 1.5 * s), &paint(255, 255, 255, 70));
+            fill(&mut pm, &rrect((v.x1 - 10.0) * s, ty, 3.0 * s, th, 1.5 * s), &paint(255, 255, 255, 70));
         }
         pm
     }
