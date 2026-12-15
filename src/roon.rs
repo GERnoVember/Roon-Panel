@@ -129,6 +129,21 @@ async fn run(notify: Notify, mut req_rx: UnboundedReceiver<Req>, state_path: Pat
         let core_addr = core_addr.clone();
         tokio::spawn(async move {
             while let Some(req) = req_rx.recv().await {
+                if let Req::TagWriteTest(zone) = req {
+                    let addr = core_addr.lock().ok().and_then(|g| g.clone());
+                    let notify = notify.clone();
+                    tokio::task::spawn_blocking(move || {
+                        let res = match addr {
+                            Some((host, id)) => roon_nowplaying::internal::write_test(&host, &id, &zone, |m: &str| crate::app::log(m)),
+                            None => Err("Roon Core noch nicht gefunden".into()),
+                        };
+                        if let Err(e) = &res {
+                            crate::app::log(&format!("intern: Schreibtest-Fehler: {e}"));
+                        }
+                        notify(Msg::TagWrite(res));
+                    });
+                    continue;
+                }
                 if let Req::Tags = req {
                     let addr = core_addr.lock().ok().and_then(|g| g.clone());
                     let notify = notify.clone();
@@ -230,7 +245,7 @@ async fn run(notify: Notify, mut req_rx: UnboundedReceiver<Req>, state_path: Pat
                                 }
                             }
                         }
-                        Req::Control(..) | Req::Volume(..) | Req::VolumeStep(..) | Req::Mute(..) | Req::Tags => {}
+                        Req::Control(..) | Req::Volume(..) | Req::VolumeStep(..) | Req::Mute(..) | Req::Tags | Req::TagWriteTest(_) => {}
                     }
                 });
             }

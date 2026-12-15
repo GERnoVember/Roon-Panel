@@ -122,6 +122,8 @@ pub enum Req {
     Mute(Vec<String>, bool),
     /// Tags über das interne Protokoll lesen (inoffiziell, nur lesend)
     Tags,
+    /// Schreibtest: laufenden Titel der Zone an den Tag „Panel-Test“ hängen
+    TagWriteTest(String),
     /// Wiedergabeliste einer Zone abrufen
     Queue(String),
     /// Zone, Queue-Eintrag
@@ -149,4 +151,6 @@ pub enum Msg {
     Queue(String, Result<Vec<QueueEntry>, String>),
     /// Tags: (Name, Anzahl) oder Fehlertext
     Tags(Result<Vec<(String, Option<i64>)>, String>),
+    /// Ergebnis des Schreibtests (Zeilen) oder Fehlertext
+    TagWrite(Result<Vec<String>, String>),
 }

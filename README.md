@@ -43,7 +43,10 @@ Bildschirmposition. Es blendet sich entweder nur bei einem neuen Titel ein oder 
    - **Pinnnadel (oben rechts):** senkrecht = dauerhaft anzeigen, schräg = automatisch ausblenden
    - **Monitor-Button (oben rechts):** Monitor wählen, auf dem das Panel erscheint
    - **Etikett-Button (Test):** liest alle Roon-Tags über das *inoffizielle* interne Protokoll
-     der Roon-App (TCP 9332) und listet sie auf. Nur lesend, kurze Verbindung; Ablauf im Log.
+     der Roon-App (TCP 9332) und listet sie auf. Kurze Verbindung; Ablauf im Log.
+     Oben in der Liste: **Schreibtest**, hängt den laufenden Titel an den Tag „Panel-Test“
+     (legt ihn bei Bedarf an). Das Panel fügt **niemals** etwas zur Bibliothek hinzu – Titel
+     außerhalb der Bibliothek werden übersprungen.
    - Solange die Maus über dem Panel ist, bleibt es sichtbar
 
 Einstellungen, Roon-Kopplung und `log.txt` liegen in `%APPDATA%\RoonNowPlayingOverlay`.

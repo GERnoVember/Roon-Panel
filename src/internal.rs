@@ -30,7 +30,67 @@ const CONNECT_REQUEST_TEMPLATE: &str = concat!(
 const CMD_PING: u8 = 1;
 const CMD_GETSVC: u8 = 2;
 const CMD_CALL: u8 = 3;
+const CMD_DEFTYPE_OUT: u8 = 5;
 const CMD_DEFMETHOD: u8 = 6;
+
+/// Name des Wegwerf-Tags für den Schreibtest
+pub const TEST_TAG: &str = "Panel-Test";
+
+// Struktur-Schemata (vollständig, in Wire-Reihenfolge). IList-Felder als
+// LengthPrefixed (24) – so kodiert die offizielle App alle mitgeschnittenen Listen.
+const CREATE_TAG_PARAMS: (&str, &[(&str, u32)]) = ("Sooloos.Broker.Api.CreateTagParameters", &[
+    ("string Sooloos.Broker.Api.CreateTagParameters::Name", 20),
+    ("string Sooloos.Broker.Api.CreateTagParameters::Description", 20),
+    ("Sooloos.Broker.Api.Image Sooloos.Broker.Api.CreateTagParameters::Image", 23),
+    ("Sooloos.Broker.Api.Profile Sooloos.Broker.Api.CreateTagParameters::Profile", 23),
+    ("bool Sooloos.Broker.Api.CreateTagParameters::AllowDuplicateName", 2),
+    ("Sooloos.Broker.Api.SmartTagCriteria Sooloos.Broker.Api.CreateTagParameters::Criteria", 23),
+    ("System.Sooid? Sooloos.Broker.Api.CreateTagParameters::TagId", 14),
+]);
+const EDIT_TAG_PARAMS: (&str, &[(&str, u32)]) = ("Sooloos.Broker.Api.EditTagParameters", &[
+    ("string Sooloos.Broker.Api.EditTagParameters::Name", 20),
+    ("bool Sooloos.Broker.Api.EditTagParameters::AllowDuplicateName", 2),
+    ("bool Sooloos.Broker.Api.EditTagParameters::ClearProfile", 2),
+    ("Sooloos.Broker.Api.Profile Sooloos.Broker.Api.EditTagParameters::Profile", 23),
+    ("bool Sooloos.Broker.Api.EditTagParameters::ClearDescription", 2),
+    ("string Sooloos.Broker.Api.EditTagParameters::Description", 20),
+    ("bool Sooloos.Broker.Api.EditTagParameters::ClearImage", 2),
+    ("Sooloos.Broker.Api.Image Sooloos.Broker.Api.EditTagParameters::Image", 23),
+    ("Sooloos.Broker.Api.EditSmartTagParameters Sooloos.Broker.Api.EditTagParameters::EditSmartTag", 23),
+    ("Sooloos.Broker.Api.EditExplicitTagParameters Sooloos.Broker.Api.EditTagParameters::EditExplicitTag", 23),
+]);
+const EDIT_EXPLICIT_TAG_PARAMS: (&str, &[(&str, u32)]) = ("Sooloos.Broker.Api.EditExplicitTagParameters", &[
+    ("bool Sooloos.Broker.Api.EditExplicitTagParameters::ClearAlbums", 2),
+    ("System.Collections.Generic.IList<Sooloos.Broker.Api.AlbumBase> Sooloos.Broker.Api.EditExplicitTagParameters::RemoveAlbums", 24),
+    ("System.Collections.Generic.IList<Sooloos.Broker.Api.AlbumBase> Sooloos.Broker.Api.EditExplicitTagParameters::AddAlbums", 24),
+    ("bool Sooloos.Broker.Api.EditExplicitTagParameters::ClearTracks", 2),
+    ("System.Collections.Generic.IList<Sooloos.Broker.Api.TrackBase> Sooloos.Broker.Api.EditExplicitTagParameters::AddTracks", 24),
+    ("System.Collections.Generic.IList<Sooloos.Broker.Api.TrackBase> Sooloos.Broker.Api.EditExplicitTagParameters::RemoveTracks", 24),
+    ("bool Sooloos.Broker.Api.EditExplicitTagParameters::ClearWorks", 2),
+    ("System.Collections.Generic.IList<Sooloos.Broker.Api.WorkBase> Sooloos.Broker.Api.EditExplicitTagParameters::AddWorks", 24),
+    ("System.Collections.Generic.IList<Sooloos.Broker.Api.WorkBase> Sooloos.Broker.Api.EditExplicitTagParameters::RemoveWorks", 24),
+    ("bool Sooloos.Broker.Api.EditExplicitTagParameters::ClearPerformers", 2),
+    ("System.Collections.Generic.IList<Sooloos.Broker.Api.PerformerBase> Sooloos.Broker.Api.EditExplicitTagParameters::AddPerformers", 24),
+    ("System.Collections.Generic.IList<Sooloos.Broker.Api.PerformerBase> Sooloos.Broker.Api.EditExplicitTagParameters::RemovePerformers", 24),
+    ("bool Sooloos.Broker.Api.EditExplicitTagParameters::ClearComposers", 2),
+    ("System.Collections.Generic.IList<Sooloos.Broker.Api.PerformerBase> Sooloos.Broker.Api.EditExplicitTagParameters::AddComposers", 24),
+    ("System.Collections.Generic.IList<Sooloos.Broker.Api.PerformerBase> Sooloos.Broker.Api.EditExplicitTagParameters::RemoveComposers", 24),
+    ("bool Sooloos.Broker.Api.EditExplicitTagParameters::ClearGenres", 2),
+    ("System.Collections.Generic.IList<Sooloos.Broker.Api.GenreLite> Sooloos.Broker.Api.EditExplicitTagParameters::AddGenres", 24),
+    ("System.Collections.Generic.IList<Sooloos.Broker.Api.GenreLite> Sooloos.Broker.Api.EditExplicitTagParameters::RemoveGenres", 24),
+    ("bool Sooloos.Broker.Api.EditExplicitTagParameters::ClearPlaylists", 2),
+    ("System.Collections.Generic.IList<Sooloos.Broker.Api.Playlist> Sooloos.Broker.Api.EditExplicitTagParameters::AddPlaylists", 24),
+    ("System.Collections.Generic.IList<Sooloos.Broker.Api.Playlist> Sooloos.Broker.Api.EditExplicitTagParameters::RemovePlaylists", 24),
+    ("bool Sooloos.Broker.Api.EditExplicitTagParameters::ClearTags", 2),
+    ("System.Collections.Generic.IList<Sooloos.Broker.Api.TagBase> Sooloos.Broker.Api.EditExplicitTagParameters::AddTags", 24),
+    ("System.Collections.Generic.IList<Sooloos.Broker.Api.TagBase> Sooloos.Broker.Api.EditExplicitTagParameters::RemoveTags", 24),
+]);
+
+const SIG_GET_ALL_TAGS: &str = "Sooloos.Broker.Api.Library::GetAllTagLites(Sooloos.Broker.Api.Profile, Base.ResultCallback<Sooloos.Broker.Api.DataList<Sooloos.Broker.Api.TagLite>>)";
+const SIG_GET_TRACK_LITE: &str = "Sooloos.Broker.Api.Library::GetTrackLite(long, Base.ResultCallback<Sooloos.Broker.Api.TrackLite>)";
+const SIG_CREATE_TAG: &str = "Sooloos.Broker.Api.Library::CreateTag(Sooloos.Broker.Api.CreateTagParameters, Base.ResultCallback<Sooloos.Broker.Api.CreateTagResult>)";
+const SIG_EDIT_TAG: &str = "Sooloos.Broker.Api.Library::EditTag(Sooloos.Broker.Api.TagBase, Sooloos.Broker.Api.EditTagParameters, Base.ResultCallback<Sooloos.Broker.Api.EditTagResult>)";
+const SIG_GET_TAG: &str = "Sooloos.Broker.Api.Library::GetTag(Sooloos.Broker.Api.Profile, Sooloos.Broker.Api.TagBase, Base.ResultCallback<Sooloos.Broker.Api.Tag>)";
 
 // ---------------------------------------------------------------- Kodierung
 
@@ -531,6 +591,7 @@ pub struct Session {
     next_rid: u32,
     next_method: u32,
     methods: HashMap<String, u32>,
+    client_types: HashMap<String, u32>,
     responses: HashMap<u32, (Vec<u8>, bool)>,
     log: Box<dyn Fn(&str) + Send>,
 }
@@ -608,6 +669,7 @@ impl Session {
             next_rid: 0,
             next_method: 1,
             methods: HashMap::new(),
+            client_types: HashMap::new(),
             responses: HashMap::new(),
             log,
         };
@@ -723,6 +785,48 @@ impl Session {
         write_flex_int(&mut body, mid);
         body.extend_from_slice(args);
         self.request(CMD_CALL, &body)
+    }
+
+    /// Struktur-Typ einmal pro Verbindung beim Core anmelden (DEFTYPE).
+    fn define_type(&mut self, schema: (&str, &[(&str, u32)])) -> Result<u32, String> {
+        if let Some(id) = self.client_types.get(schema.0) {
+            return Ok(*id);
+        }
+        let id = self.client_types.len() as u32 + 1;
+        let mut body = Vec::new();
+        write_flex_int(&mut body, id);
+        write_string(&mut body, schema.0);
+        write_flex_int(&mut body, schema.1.len() as u32);
+        for (name, pt) in schema.1 {
+            write_string(&mut body, name);
+            write_flex_int(&mut body, *pt);
+        }
+        self.send(&encode_request(CMD_DEFTYPE_OUT, &body, None))?;
+        self.client_types.insert(schema.0.to_string(), id);
+        Ok(id)
+    }
+
+    /// Struktur als Inline-Wert: flexLong(1) + Typ-ID + Länge + (Index, Wert)* + 0
+    fn inline_struct(&mut self, schema: (&str, &[(&str, u32)]), fields: &[(&str, Vec<u8>)]) -> Result<Vec<u8>, String> {
+        let tid = self.define_type(schema)?;
+        let mut body = Vec::new();
+        for (short, value) in fields {
+            let want = format!("::{short}");
+            let idx = schema
+                .1
+                .iter()
+                .position(|(n, _)| n.ends_with(&want))
+                .ok_or_else(|| format!("Feld {short} fehlt in {}", schema.0))?;
+            write_flex_int(&mut body, idx as u32 + 1);
+            body.extend_from_slice(value);
+        }
+        write_flex_int(&mut body, 0);
+        let mut out = Vec::new();
+        write_flex_long(&mut out, 1);
+        write_flex_int(&mut out, tid);
+        write_flex_int(&mut out, body.len() as u32);
+        out.extend_from_slice(&body);
+        Ok(out)
     }
 
     pub fn decode_return(&self, payload: &[u8]) -> Option<Val> {
@@ -900,4 +1004,240 @@ mod tests {
             other => panic!("{other:?}"),
         }
     }
+}
+
+// ---------------------------------------------------------------- Schreibtest
+
+/// Liste von Objekt-Referenzen als LengthPrefixed: integer(len) + flexInt(count) + flexLong(oid)*
+fn ref_list(oids: &[u64]) -> Vec<u8> {
+    let mut body = Vec::new();
+    write_flex_int(&mut body, oids.len() as u32);
+    for o in oids {
+        write_flex_long(&mut body, *o);
+    }
+    let mut out = Vec::new();
+    write_flex_int(&mut out, body.len() as u32);
+    out.extend_from_slice(&body);
+    out
+}
+
+fn val_ref(v: Option<&Val>) -> Option<u64> {
+    match v {
+        Some(Val::Ref(o)) => Some(*o),
+        _ => None,
+    }
+}
+
+fn val_int(v: Option<&Val>) -> Option<i64> {
+    match v {
+        Some(Val::Int(n)) => Some(*n),
+        _ => None,
+    }
+}
+
+/// Kurze, lesbare Darstellung eines Objekts fürs Log
+fn describe(o: &Obj) -> String {
+    let mut parts: Vec<String> = o
+        .fields
+        .iter()
+        .map(|(k, v)| {
+            let short = k.rsplit("::").next().unwrap_or(k);
+            let val = match v {
+                Val::Null => "null".to_string(),
+                Val::Int(n) => n.to_string(),
+                Val::Bool(b) => b.to_string(),
+                Val::Num(n) => format!("{n}"),
+                Val::Str(s) => format!("{:?}", s.chars().take(40).collect::<String>()),
+                Val::Bytes(b) => format!("<{} Bytes>", b.len()),
+                Val::Ref(r) => format!("#{r}"),
+                Val::Inline(t, _) => format!("<{}>", short_type(t)),
+                Val::List(c, _) => format!("[{c}]"),
+            };
+            format!("{short}={val}")
+        })
+        .collect();
+    parts.sort();
+    format!("{} {{{}}}", short_type(&o.type_name), parts.join(", "))
+}
+
+struct NowTrack {
+    oid: u64,
+    title: String,
+    track_id: Option<i64>,
+    library_track_id: Option<i64>,
+}
+
+impl Session {
+    fn list_items(&self, oid: u64) -> Vec<Val> {
+        match self.graph.objects.get(&oid).and_then(|o| o.fields.get("$list")) {
+            Some(Val::List(_, items)) => items.clone(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Zone (ID wie in der Erweiterungs-API) → NowPlaying → Tracks → aktueller Titel
+    fn now_track(&self, zone_hex: &str) -> Option<NowTrack> {
+        let zone = self.graph.find_type("Zone").into_iter().find(|(_, z)| match z.field("ZoneId") {
+            Some(Val::Bytes(b)) => hex(b) == zone_hex.to_ascii_lowercase(),
+            _ => false,
+        })?;
+        let item = val_ref(zone.1.field("NowPlaying"))?;
+        let list = val_ref(self.graph.objects.get(&item)?.field("Tracks"))?;
+        let tts: Vec<u64> = self.list_items(list).iter().filter_map(|v| val_ref(Some(v))).collect();
+        let current = tts
+            .iter()
+            .find(|o| matches!(self.graph.objects.get(o).and_then(|t| t.field("IsCurrent")), Some(Val::Bool(true))))
+            .or(tts.first())?;
+        let track = val_ref(self.graph.objects.get(current)?.field("Track"))?;
+        let t = self.graph.objects.get(&track)?;
+        if !t.populated {
+            return None;
+        }
+        Some(NowTrack {
+            oid: track,
+            title: t.str_field("Title").unwrap_or("?").to_string(),
+            track_id: val_int(t.field("TrackId")),
+            library_track_id: val_int(t.field("LibraryTrackId")),
+        })
+    }
+
+    fn all_tags(&mut self, library: u64, profile: u64) -> Result<Vec<(u64, String)>, String> {
+        let mut args = Vec::new();
+        write_flex_long(&mut args, profile);
+        let res = self.call(library, SIG_GET_ALL_TAGS, &args)?;
+        if !res.ok() {
+            return Err(format!("GetAllTagLites: {}", res.status));
+        }
+        let items = match self.decode_return(&res.payload) {
+            Some(Val::Ref(oid)) => {
+                self.pump_until(Duration::from_secs(5), |s| s.graph.objects.get(&oid).is_some_and(|o| o.populated))?;
+                self.list_items(oid)
+            }
+            Some(Val::List(_, items)) => items,
+            other => return Err(format!("unerwartete Rückgabe: {other:?}")),
+        };
+        let refs: Vec<u64> = items.iter().filter_map(|v| val_ref(Some(v))).collect();
+        self.pump_until(Duration::from_secs(5), |s| refs.iter().all(|o| s.graph.objects.get(o).is_some_and(|x| x.populated)))?;
+        Ok(refs
+            .iter()
+            .filter_map(|o| Some((*o, self.graph.objects.get(o)?.str_field("Name")?.to_string())))
+            .collect())
+    }
+
+    /// Rückgabe eines Aufrufs auflösen (nachgeschicktes Objekt abwarten) und loggen
+    fn log_return(&mut self, what: &str, res: &CallResult) {
+        let ret = self.decode_return(&res.payload);
+        let text = match &ret {
+            Some(Val::Ref(oid)) => {
+                let oid = *oid;
+                let _ = self.pump_until(Duration::from_secs(3), |s| s.graph.objects.get(&oid).is_some_and(|o| o.populated));
+                self.graph.objects.get(&oid).map(describe).unwrap_or_else(|| format!("#{oid} (nicht angekommen)"))
+            }
+            Some(Val::Inline(t, f)) => describe(&Obj { type_name: t.clone(), fields: f.clone(), populated: true }),
+            other => format!("{other:?}"),
+        };
+        (self.log)(&format!("intern: {what} → Status {:?}, Rückgabe {text}", res.status));
+    }
+}
+
+/// Schreibtest: hängt den laufenden Titel der Zone an den Tag „Panel-Test“
+/// (legt ihn bei Bedarf an). Fügt NIEMALS etwas zur Bibliothek hinzu.
+pub fn write_test(host: &str, core_id: &str, zone_hex: &str, log: impl Fn(&str) + Send + Clone + 'static) -> Result<Vec<String>, String> {
+    let mut s = Session::connect(host, core_id, Box::new(log.clone()))?;
+    s.get_root()?;
+    s.pump_until(Duration::from_secs(12), |s| {
+        !s.graph.find_type("Library").is_empty() && !s.graph.find_type("Profile").is_empty()
+    })?;
+    let library = s.graph.find_type("Library").first().map(|x| x.0).ok_or("keine Library")?;
+    let profile = s.graph.find_type("Profile").first().map(|x| x.0).ok_or("kein Profil")?;
+
+    // Laufender Titel
+    let found = s.pump_until(Duration::from_secs(6), |s| s.now_track(zone_hex).is_some())?;
+    if !found {
+        let zones: Vec<String> = s
+            .graph
+            .find_type("Zone")
+            .iter()
+            .map(|(_, z)| match z.field("ZoneId") {
+                Some(Val::Bytes(b)) => hex(b),
+                _ => "?".into(),
+            })
+            .collect();
+        log(&format!("intern: Zone {zone_hex} nicht gefunden; Zonen im Graphen: {zones:?}"));
+        return Err("Laufender Titel im internen Protokoll nicht gefunden".into());
+    }
+    let t = s.now_track(zone_hex).expect("geprüft");
+    log(&format!("intern: Titel {}", s.graph.objects.get(&t.oid).map(describe).unwrap_or_default()));
+    let mut out = vec![format!("Titel: {}", t.title)];
+
+    // Nur Titel in der Bibliothek – niemals selbst hinzufügen
+    let Some(lib_id) = t.library_track_id else {
+        log("intern: Titel ist nicht in der Bibliothek – Abbruch, nichts geändert");
+        out.push("Nicht in der Bibliothek – nichts geändert".into());
+        return Ok(out);
+    };
+    let target = if Some(lib_id) == t.track_id {
+        t.oid
+    } else {
+        let mut args = Vec::new();
+        write_flex_long(&mut args, lib_id as u64);
+        let res = s.call(library, SIG_GET_TRACK_LITE, &args)?;
+        if !res.ok() {
+            return Err(format!("GetTrackLite: {}", res.status));
+        }
+        let oid = match s.decode_return(&res.payload) {
+            Some(Val::Ref(o)) => o,
+            other => return Err(format!("GetTrackLite: unerwartete Rückgabe {other:?}")),
+        };
+        s.pump_until(Duration::from_secs(5), |s| s.graph.objects.get(&oid).is_some_and(|o| o.populated))?;
+        log(&format!("intern: Bibliotheks-Titel {}", s.graph.objects.get(&oid).map(describe).unwrap_or_default()));
+        oid
+    };
+
+    // Test-Tag suchen oder anlegen
+    let mut tag = s.all_tags(library, profile)?.into_iter().find(|(_, n)| n == TEST_TAG).map(|x| x.0);
+    if tag.is_none() {
+        log(&format!("intern: lege Tag „{TEST_TAG}“ an"));
+        let mut name = Vec::new();
+        write_string(&mut name, TEST_TAG);
+        let mut prof = Vec::new();
+        write_flex_long(&mut prof, profile);
+        let params = s.inline_struct(CREATE_TAG_PARAMS, &[("Name", name), ("Profile", prof), ("AllowDuplicateName", vec![0])])?;
+        let res = s.call(library, SIG_CREATE_TAG, &params)?;
+        s.log_return("CreateTag", &res);
+        if !res.ok() {
+            return Err(format!("CreateTag: {}", res.status));
+        }
+        s.pump_until(Duration::from_millis(800), |_| false)?;
+        tag = s.all_tags(library, profile)?.into_iter().find(|(_, n)| n == TEST_TAG).map(|x| x.0);
+        out.push(format!("Tag „{TEST_TAG}“ angelegt"));
+    }
+    let tag = tag.ok_or("Tag nach dem Anlegen nicht gefunden")?;
+
+    // Titel an den Tag hängen
+    let explicit = s.inline_struct(EDIT_EXPLICIT_TAG_PARAMS, &[("AddTracks", ref_list(&[target]))])?;
+    let params = s.inline_struct(EDIT_TAG_PARAMS, &[("EditExplicitTag", explicit)])?;
+    let mut args = Vec::new();
+    write_flex_long(&mut args, tag);
+    args.extend_from_slice(&params);
+    log(&format!("intern: EditTag(#{tag}, AddTracks=[#{target}])"));
+    let res = s.call(library, SIG_EDIT_TAG, &args)?;
+    s.log_return("EditTag", &res);
+    if !res.ok() {
+        return Err(format!("EditTag: {}", res.status));
+    }
+    out.push(format!("EditTag: {}", if res.status.is_empty() { "Success".to_string() } else { res.status.clone() }));
+
+    // Zurücklesen: Tag und Titel nach der Änderung
+    let mut args = Vec::new();
+    write_flex_long(&mut args, profile);
+    write_flex_long(&mut args, tag);
+    if let Ok(res) = s.call(library, SIG_GET_TAG, &args) {
+        s.log_return("GetTag", &res);
+    }
+    s.pump_until(Duration::from_millis(800), |_| false)?;
+    log(&format!("intern: Titel danach {}", s.graph.objects.get(&target).map(describe).unwrap_or_default()));
+    out.push(format!("Bitte in Roon prüfen: Tag „{TEST_TAG}“"));
+    log("intern: Schreibtest fertig, trenne");
+    Ok(out)
 }

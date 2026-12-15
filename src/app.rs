@@ -523,6 +523,7 @@ enum Cmd {
 
 #[derive(Clone)]
 enum PanelCmd {
+    TagWriteTest,
     Monitor(Option<String>),
     Play(String, u64),
     DemoJump(u64),
@@ -990,6 +991,7 @@ impl App {
                 }
             }
             Msg::Tags(res) => self.on_tags(res),
+            Msg::TagWrite(res) => self.on_tag_write(res),
             Msg::Queue(zone, res) => {
                 if self.queue_for.as_deref() == Some(zone.as_str()) {
                     self.on_queue(res);
@@ -1466,12 +1468,43 @@ impl App {
                 String::new(),
             ),
         };
-        let actions = vec![None; rows.len()];
+        let mut actions = vec![None; rows.len()];
+        let mut rows = rows;
+        // Schreibtest anbieten (nur mit echter Zone)
+        if self.demo.is_none() && self.current.is_some() {
+            rows.insert(0, ListRow {
+                text: format!("Schreibtest: laufenden Titel mit „{}“ taggen", roon_nowplaying::internal::TEST_TAG),
+                detail: "nur Bibliothek".into(),
+                marked: false,
+                enabled: true,
+            });
+            actions.insert(0, Some(PanelCmd::TagWriteTest));
+        }
+        self.show_tag_rows(rows, actions, detail);
+    }
+
+    fn show_tag_rows(&mut self, rows: Vec<ListRow>, actions: Vec<Option<PanelCmd>>, detail: String) {
         if self.dr.open && self.dr.kind == DrawerKind::Tags {
             self.set_drawer_rows(rows, actions, detail);
         } else {
             self.open_drawer(DrawerKind::Tags, rows, actions, detail);
         }
+    }
+
+    fn on_tag_write(&mut self, res: Result<Vec<String>, String>) {
+        let rows: Vec<ListRow> = match res {
+            Ok(lines) => lines
+                .into_iter()
+                .map(|l| ListRow { text: l, detail: String::new(), marked: false, enabled: true })
+                .collect(),
+            Err(e) => vec![
+                Self::info_row("Schreibtest fehlgeschlagen:"),
+                Self::info_row(&e),
+                Self::info_row("Details stehen in log.txt"),
+            ],
+        };
+        let actions = vec![None; rows.len()];
+        self.show_tag_rows(rows, actions, "Schreibtest".into());
     }
 
     /// Automatisch ausblenden an/aus
@@ -1767,6 +1800,12 @@ impl App {
 
     fn exec_panel(&mut self, cmd: PanelCmd) {
         match cmd {
+            PanelCmd::TagWriteTest => {
+                if let Some(zone) = self.current.clone() {
+                    let _ = self.req_tx.send(Req::TagWriteTest(zone));
+                    self.show_tag_rows(vec![Self::info_row("Schreibtest läuft …")], vec![None], "Schreibtest".into());
+                }
+            }
             PanelCmd::Monitor(m) => {
                 self.cfg.monitor = m;
                 self.save_cfg();
