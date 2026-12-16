@@ -15,6 +15,12 @@ Bildschirmposition und bleibt entweder stehen oder erscheint nur, wenn ein neuer
 > **Status:** Getestet unter Windows 11 Pro mit Roon 2.75 (Build 1727, production), Dezember 2026.
 > Die Sterne-Bewertung nutzt Roons *inoffizielles* internes Protokoll (siehe [Sterne-Bewertung](#sterne-bewertung)).
 
+## Download
+
+Die EXE hängt an jedem Release auf der
+[Releases-Seite](https://github.com/GERnoVember/Roon-Panel/releases): `RoonNowPlaying.exe` einzeln
+oder als ZIP zusammen mit Lizenz und Hinweisen. `SHA256SUMS.txt` enthält die Prüfsummen.
+
 ## Erste Schritte
 
 1. `RoonNowPlaying.exe` starten.
@@ -107,6 +113,19 @@ dieser Ordner benutzt (portabler Betrieb).
 | `tools/fake-core/` | Kleine Fake-Cores in Python für diese Tests |
 
 ## Bauen
+
+### Auf GitHub (Release)
+
+Der Workflow `.github/workflows/build.yml` baut die EXE auf GitHub:
+
+- Jeder Push auf `main` und jeder Pull Request lässt die Tests laufen und baut die EXE. Sie lässt
+  sich auf der Seite des Laufs unter *Artifacts* herunterladen.
+- Eine Version veröffentlichen: `version` in `Cargo.toml` setzen (die Versionsinfo der EXE wird
+  daraus übernommen) und pushen. Dann auf GitHub unter *Releases → Draft a new release* den Tag `v`
+  + Version anlegen (z. B. `v1.0.0`) und *Publish release* klicken. Der Workflow hängt danach
+  `RoonNowPlaying.exe`, das ZIP und `SHA256SUMS.txt` an das Release. Passen Tag und `Cargo.toml`
+  nicht zusammen, bricht er ab.
+- *Actions → Build → Run workflow* startet einen Build von Hand.
 
 ### Unter Windows
 

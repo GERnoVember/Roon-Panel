@@ -1,0 +1,90 @@
+# Baut die Windows-EXE auf GitHub.
+#
+# - Bei jedem Push auf main und bei Pull Requests: Tests + EXE als Artefakt (Download im Lauf)
+# - Von Hand: Actions → "Build" → "Run workflow"
+# - Bei einem veröffentlichten Release (z. B. Tag v1.0.0): EXE und ZIP werden an das Release gehängt.
+#   Der Tag muss zur Version in Cargo.toml passen, sonst bricht der Lauf ab.
+
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  windows-exe:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write   # nur für das Anhängen an ein Release nötig
+    env:
+      TARGET: x86_64-pc-windows-gnu
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust installieren
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnu
+
+      - name: MinGW installieren (Linker und windres)
+        run: sudo apt-get update -q && sudo apt-get install -y -q gcc-mingw-w64-x86-64
+
+      - name: Cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Version prüfen
+        id: version
+        shell: bash
+        run: |
+          VERSION=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name=="roon-nowplaying") | .version')
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          if [ "${{ github.event_name }}" = "release" ]; then
+            TAG="${{ github.event.release.tag_name }}"
+            if [ "${TAG#v}" != "$VERSION" ]; then
+              echo "::error::Tag $TAG passt nicht zu Cargo.toml ($VERSION)"
+              exit 1
+            fi
+          fi
+          echo "Version $VERSION"
+
+      - name: Tests
+        run: cargo test --lib --locked
+
+      - name: EXE bauen
+        run: cargo build --release --locked --target $TARGET
+
+      - name: Paket zusammenstellen
+        shell: bash
+        run: |
+          V=${{ steps.version.outputs.version }}
+          mkdir -p dist/pkg
+          cp target/$TARGET/release/roon-nowplaying.exe dist/RoonNowPlaying.exe
+          cp dist/RoonNowPlaying.exe LICENSE THIRD_PARTY_NOTICES.md README.md README.de.md dist/pkg/
+          (cd dist/pkg && zip -q -9 ../RoonNowPlaying-$V-windows-x64.zip *)
+          (cd dist && sha256sum RoonNowPlaying.exe RoonNowPlaying-$V-windows-x64.zip > SHA256SUMS.txt)
+          cat dist/SHA256SUMS.txt
+
+      - name: Als Artefakt hochladen
+        uses: actions/upload-artifact@v4
+        with:
+          name: RoonNowPlaying-${{ steps.version.outputs.version }}
+          path: |
+            dist/RoonNowPlaying.exe
+            dist/*.zip
+            dist/SHA256SUMS.txt
+
+      - name: An das Release hängen
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload "${{ github.event.release.tag_name }}" \
+            dist/RoonNowPlaying.exe dist/*.zip dist/SHA256SUMS.txt --clobber

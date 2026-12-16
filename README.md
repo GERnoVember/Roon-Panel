@@ -15,6 +15,12 @@ starts.
 > **Status:** Tested on Windows 11 Pro with Roon 2.75 (build 1727, production), December 2026.
 > The star rating uses Roon's *unofficial* internal protocol (see [Star rating](#star-rating)).
 
+## Download
+
+The EXE is attached to each release on the
+[Releases page](https://github.com/GERnoVember/Roon-Panel/releases): `RoonNowPlaying.exe` on its own,
+or a ZIP with the EXE, license and notices. `SHA256SUMS.txt` holds the checksums.
+
 ## Getting started
 
 1. Start `RoonNowPlaying.exe`.
@@ -109,6 +115,18 @@ instead (portable mode).
 Code comments are in German.
 
 ## Building
+
+### On GitHub (release)
+
+The workflow `.github/workflows/build.yml` builds the EXE on GitHub:
+
+- Every push to `main` and every pull request runs the tests and builds the EXE. It can be
+  downloaded from the run's page under *Artifacts*.
+- To publish a version: set `version` in `Cargo.toml` (the EXE's version info is taken from there),
+  push, then on GitHub go to *Releases → Draft a new release*, create the tag `v` + that version
+  (e.g. `v1.0.0`) and click *Publish release*. The workflow then attaches `RoonNowPlaying.exe`,
+  the ZIP and `SHA256SUMS.txt` to the release. If tag and `Cargo.toml` do not match, it stops.
+- *Actions → Build → Run workflow* starts a build by hand.
 
 ### On Windows
 
