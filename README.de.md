@@ -2,7 +2,8 @@
 
 [English](README.md) · **Deutsch**
 
-Ein kleines „Wird gespielt“-Panel für [Roon](https://roon.app) unter Windows 11. Es zeigt Cover,
+Ein kleines „Wird gespielt“-Panel für [Roon](https://roon.app) unter Windows 11, dazu ein Widget für
+den Android-Startbildschirm ([unten](#android-widget)). Es zeigt Cover,
 Titel, Interpret, Album und Fortschritt und bietet Wiedergabesteuerung, Lautstärke, Wiedergabeliste,
 Zonenwahl und eine **Sterne-Bewertung (1–5) pro Titel**. Das Panel sitzt an einer wählbaren
 Bildschirmposition und bleibt entweder stehen oder erscheint nur, wenn ein neuer Titel beginnt.
@@ -23,9 +24,10 @@ Bildschirmposition und bleibt entweder stehen oder erscheint nur, wenn ein neuer
 
 ## Download
 
-Die EXE hängt an jedem Release auf der
-[Releases-Seite](https://github.com/GERnoVember/Roon-Panel/releases): `RoonNowPlaying.exe` einzeln
-oder als ZIP zusammen mit Lizenz und Hinweisen. `SHA256SUMS.txt` enthält die Prüfsummen.
+Alles hängt an jedem Release auf der
+[Releases-Seite](https://github.com/GERnoVember/Roon-Panel/releases): `RoonNowPlaying.exe` einzeln,
+als ZIP zusammen mit Lizenz und Hinweisen, und `RoonPanel.apk` für Android. `SHA256SUMS.txt` enthält
+die Prüfsummen.
 
 ## Erste Schritte
 
@@ -85,6 +87,28 @@ Protokoll-Arbeit beruht auf
 Arthur Soares und [roon-library-controls](https://github.com/Vulkandr/roon-library-controls) von
 Vulkandr (beide MIT), siehe [Danksagung](#danksagung).
 
+## Android-Widget
+
+> **Status:** neu, wird auf GitHub gebaut; noch nicht auf einem Handy getestet.
+
+`RoonPanel.apk` (Android 12 oder neuer, 64-Bit-ARM) bringt ein 4×2-Widget für den Startbildschirm
+mit denselben Funktionen wie das Windows-Panel, außer den Windows-eigenen (Anpinnen, Monitor): Cover,
+Titel, Interpret, Album, Fortschritt, Zurück/Play/Pause/Vor, Lautstärke −/+ (Tipp auf den Wert schaltet
+stumm), Wiedergabeliste (Tipp auf einen Titel spielt ab dort), Zonenwahl und die
+**Sterne-Bewertung** – mit derselben Regel: Titel außerhalb der Bibliothek werden nie verändert oder
+hinzugefügt.
+
+1. APK installieren (einmalig „Unbekannte Apps installieren“ für Browser oder Dateimanager erlauben).
+2. „Roon Panel“ öffnen, Benachrichtigungen erlauben und die Akku-Optimierung ausschalten (empfohlen).
+3. In Roon unter **Einstellungen → Erweiterungen** bei **„Now Playing Widget (Android)“** auf
+   **Aktivieren** klicken.
+4. Widget auf den Startbildschirm legen (lange tippen → Widgets, oder über den Button in der App).
+
+Die App hält im Hintergrund die Verbindung zum Core, sichtbar als Medien-Benachrichtigung. Dadurch
+gibt es die Steuerung auch auf dem Sperrbildschirm, und die Lautstärketasten regeln die
+Roon-Lautstärke, solange Roon spielt. Das funktioniert nur im Heimnetz (der Core wird per Multicast
+gefunden) oder über ein VPN. Bei Problemen teilt „Log teilen“ in der App das Log.
+
 ## Einstellungen und Dateien
 
 Einstellungen, Roon-Kopplung und `log.txt` liegen in `%APPDATA%\RoonNowPlayingOverlay`
@@ -109,7 +133,7 @@ dieser Ordner benutzt (portabler Betrieb).
 | Pfad | Inhalt |
 |---|---|
 | `src/app.rs` | Windows-Teil: Layered Windows, Animationen, Tray-Menü, Hotkey, Maus, Listen |
-| `src/roon.rs` | Hintergrund-Thread (tokio): Core-Suche (SOOD), Kopplung, Zonen, Wiedergabeliste, Cover, Steuerung |
+| `src/roon.rs` | Hintergrund-Thread (tokio), auch für Android: Core-Suche (SOOD), Kopplung, Zonen, Wiedergabeliste, Cover, Steuerung |
 | `src/internal.rs` | Minimaler Client für Roons internes Protokoll: Bewertung lesen/setzen über Tags |
 | `src/render.rs` | Zeichnet Karte und Listen (tiny-skia + ab_glyph), plattformunabhängig |
 | `src/config.rs`, `src/model.rs`, `src/demo.rs` | Einstellungen, Datenmodell, Demo-Modus |
@@ -118,6 +142,8 @@ dieser Ordner benutzt (portabler Betrieb).
 | `docs/` | Bilder für diese README |
 | `examples/` | Render-Test (PNG), README-Bilder (`screenshots`), Tests des internen Protokolls gegen einen Fake-Core |
 | `tools/fake-core/` | Kleine Fake-Cores in Python für diese Tests |
+| `android/app` | Android-App (Kotlin, nur Android-Framework): Dienst, Widget, Listen |
+| `android/rust` | JNI-Brücke: baut `libroonpanel.so` aus demselben Rust-Kern |
 
 ## Bauen
 
@@ -125,17 +151,28 @@ dieser Ordner benutzt (portabler Betrieb).
 
 Der Workflow `.github/workflows/build.yml` baut die EXE auf GitHub:
 
-- Jeder Push auf `main` und jeder Pull Request lässt die Tests laufen und baut die EXE. Sie lässt
+- Jeder Push auf `main` und jeder Pull Request lässt die Tests laufen und baut EXE und APK. Sie lassen
   sich auf der Seite des Laufs unter *Artifacts* herunterladen.
 - Eine Version veröffentlichen: `version` in `Cargo.toml` setzen (die Versionsinfo der EXE wird
   daraus übernommen) und pushen. Dann auf GitHub unter *Releases → Draft a new release* den Tag `v`
   + Version anlegen (z. B. `v1.0.0`) und *Publish release* klicken. Der Workflow hängt danach
-  `RoonNowPlaying.exe`, das ZIP und `SHA256SUMS.txt` an das Release. Passen Tag und `Cargo.toml`
+  `RoonNowPlaying.exe`, das ZIP, `RoonPanel.apk` und `SHA256SUMS.txt` an das Release. Passen Tag und `Cargo.toml`
   nicht zusammen, bricht er ab.
 - Alternativ ohne Browser, z. B. in der GitHub-App: *Actions → Build → Run workflow*, Branch `main`,
   **„Release veröffentlichen“** einschalten und starten. Der Workflow baut die EXE und erstellt das
   Release `v` + Version aus `Cargo.toml`, mit Versionshinweisen aus den Commits. Gibt es das Release
   schon, bricht er ab; dann zuerst die Version erhöhen. Ohne den Schalter wird nur gebaut.
+
+### Android
+
+```
+rustup target add aarch64-linux-android
+cargo install cargo-ndk
+cd android/rust && cargo ndk -t arm64-v8a -P 31 -o ../app/src/main/jniLibs build --release
+cd .. && gradle assembleRelease     # Gradle 8.14, JDK 17, Android SDK 36
+```
+
+Ohne die Signatur-Secrets wird die APK mit einem Debug-Schlüssel signiert.
 
 ### Unter Windows
 

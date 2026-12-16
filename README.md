@@ -2,7 +2,8 @@
 
 **English** · [Deutsch](README.de.md)
 
-A small "now playing" panel for [Roon](https://roon.app) on Windows 11: cover art, title, artist,
+A small "now playing" panel for [Roon](https://roon.app) on Windows 11, plus a home screen widget
+for Android ([below](#android-widget)): cover art, title, artist,
 album, progress, playback controls, volume, queue, zone selection and a **1–5 star rating per track**.
 It sits at a screen position of your choice and either stays visible or appears only when a new track
 starts.
@@ -23,9 +24,10 @@ starts.
 
 ## Download
 
-The EXE is attached to each release on the
+Everything is attached to each release on the
 [Releases page](https://github.com/GERnoVember/Roon-Panel/releases): `RoonNowPlaying.exe` on its own,
-or a ZIP with the EXE, license and notices. `SHA256SUMS.txt` holds the checksums.
+a ZIP with the EXE, license and notices, and `RoonPanel.apk` for Android. `SHA256SUMS.txt` holds the
+checksums.
 
 ## Getting started
 
@@ -85,6 +87,26 @@ official extension API. The protocol work is based on
 Arthur Soares and [roon-library-controls](https://github.com/Vulkandr/roon-library-controls) by
 Vulkandr (both MIT), see [Credits](#credits).
 
+## Android widget
+
+> **Status:** new, builds on GitHub; not yet tested on a phone.
+
+`RoonPanel.apk` (Android 12 or newer, 64-bit ARM) adds a 4×2 home screen widget with the same
+functions as the Windows panel except the Windows-specific ones (pin, monitor): cover, title, artist,
+album, progress, previous/play/pause/next, volume −/+ (tap the value to mute), queue (tap a track to
+play from there), zone selection and the **star rating** – with the same rule: tracks outside the
+library are never changed or added.
+
+1. Install the APK (allow "install unknown apps" for your browser or file manager once).
+2. Open "Roon Panel", allow notifications and switch off battery optimisation (recommended).
+3. In Roon, go to **Settings → Extensions** and enable **"Now Playing Widget (Android)"**.
+4. Add the widget to the home screen (long-press → Widgets, or the button in the app).
+
+The app keeps a connection to the Core in the background, shown as a media notification. It also puts
+the controls on the lock screen, and the phone's volume keys change the Roon volume while Roon is
+playing. It only works in the home network (the Core is found via multicast), or via a VPN.
+Problems: "Log teilen" in the app shares the log.
+
 ## Settings and files
 
 Settings, Roon pairing and `log.txt` are stored in `%APPDATA%\RoonNowPlayingOverlay`
@@ -109,7 +131,7 @@ instead (portable mode).
 | Path | Content |
 |---|---|
 | `src/app.rs` | Windows part: layered windows, animations, tray menu, hotkey, mouse, lists |
-| `src/roon.rs` | Background thread (tokio): Core discovery (SOOD), pairing, zones, queue, cover art, controls |
+| `src/roon.rs` | Background thread (tokio), shared with Android: Core discovery (SOOD), pairing, zones, queue, cover art, controls |
 | `src/internal.rs` | Minimal client for Roon's internal protocol: rating read/write via tags |
 | `src/render.rs` | Draws card and lists (tiny-skia + ab_glyph), platform independent |
 | `src/config.rs`, `src/model.rs`, `src/demo.rs` | Settings, data model, demo mode |
@@ -118,6 +140,8 @@ instead (portable mode).
 | `docs/` | Images for this README |
 | `examples/` | Render test (PNG), README images (`screenshots`), tests of the internal protocol against a fake Core |
 | `tools/fake-core/` | Small Python fake Cores for those tests |
+| `android/app` | Android app (Kotlin, Android framework only): service, widget, lists |
+| `android/rust` | JNI bridge: builds `libroonpanel.so` from the same Rust core |
 
 Code comments are in German.
 
@@ -127,17 +151,28 @@ Code comments are in German.
 
 The workflow `.github/workflows/build.yml` builds the EXE on GitHub:
 
-- Every push to `main` and every pull request runs the tests and builds the EXE. It can be
+- Every push to `main` and every pull request runs the tests and builds the EXE and the APK. They can be
   downloaded from the run's page under *Artifacts*.
 - To publish a version: set `version` in `Cargo.toml` (the EXE's version info is taken from there),
   push, then on GitHub go to *Releases → Draft a new release*, create the tag `v` + that version
   (e.g. `v1.0.0`) and click *Publish release*. The workflow then attaches `RoonNowPlaying.exe`,
-  the ZIP and `SHA256SUMS.txt` to the release. If tag and `Cargo.toml` do not match, it stops.
+  the ZIP, `RoonPanel.apk` and `SHA256SUMS.txt` to the release. If tag and `Cargo.toml` do not match, it stops.
 - Alternatively, without a browser (e.g. in the GitHub mobile app): *Actions → Build → Run workflow*,
   branch `main`, switch on **"Release veröffentlichen"** and run it. The workflow builds the EXE and
   creates the release `v` + version from `Cargo.toml` with release notes generated from the commits.
   If that release already exists, it stops; raise the version first. With the switch off, it only
   builds.
+
+### Android
+
+```
+rustup target add aarch64-linux-android
+cargo install cargo-ndk
+cd android/rust && cargo ndk -t arm64-v8a -P 31 -o ../app/src/main/jniLibs build --release
+cd .. && gradle assembleRelease     # Gradle 8.14, JDK 17, Android SDK 36
+```
+
+Without the signing secrets the APK is signed with a debug key.
 
 ### On Windows
 

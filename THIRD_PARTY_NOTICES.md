@@ -284,3 +284,31 @@ crate; the license texts are available in the crates' repositories and on crates
 | zmij | 1.0.23 | MIT |
 | zune-core | 0.5.4 | MIT OR Apache-2.0 OR Zlib |
 | zune-jpeg | 0.5.15 | MIT OR Apache-2.0 OR Zlib |
+
+## 4. Android app (`android/`)
+
+The Android app uses only the Android framework, no AndroidX libraries. Bundled in the APK:
+
+- Kotlin standard library (JetBrains), Apache License 2.0 – <https://github.com/JetBrains/kotlin>
+- The native library `libroonpanel.so`, built from `android/rust` with the crates listed above and
+  these additional ones (target `aarch64-linux-android`):
+
+| Crate | Version | License |
+|---|---|---|
+| cesu8 | 1.1.0 | Apache-2.0/MIT |
+| combine | 4.6.10 | MIT |
+| errno | 0.3.15 | MIT OR Apache-2.0 |
+| hyper-rustls | 0.27.11 | Apache-2.0 OR ISC OR MIT |
+| jni | 0.21.1 | MIT/Apache-2.0 |
+| jni-sys | 0.3.1 | MIT OR Apache-2.0 |
+| jni-sys | 0.4.1 | MIT OR Apache-2.0 |
+| jni-sys-macros | 0.4.1 | MIT OR Apache-2.0 |
+| pxfm | 0.2.2 | BSD-3-Clause OR Apache-2.0 |
+| rustc-hash | 2.1.5 | Apache-2.0 OR MIT |
+| signal-hook-registry | 1.4.9 | MIT OR Apache-2.0 |
+| thiserror | 1.0.69 | MIT OR Apache-2.0 |
+| thiserror-impl | 1.0.69 | MIT OR Apache-2.0 |
+| tracing | 0.1.45 | MIT |
+| zlib-rs | 0.6.10 | Zlib |
+| zune-core | 0.5.5 | MIT OR Apache-2.0 OR Zlib |
+| zune-jpeg | 0.5.17 | MIT OR Apache-2.0 OR Zlib |
