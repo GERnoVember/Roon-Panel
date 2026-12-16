@@ -12,6 +12,12 @@ starts.
 - Sharp at any Windows scaling (per-monitor DPI)
 - Controlled from the panel itself and from the tray icon; settings are saved
 
+<p align="center">
+  <img src="docs/panel.png" alt="Compact panel with cover, title, progress, controls and star rating" width="430">
+  <img src="docs/panel-expanded.png" alt="Panel with edge buttons shown and the queue opened above it" width="430">
+</p>
+<p align="center"><sub>Left: at rest. Right: mouse at the edges, queue opened. Rendered with the app's own renderer; titles and covers are made up.</sub></p>
+
 > **Status:** Tested on Windows 11 Pro with Roon 2.75 (build 1727, production), December 2026.
 > The star rating uses Roon's *unofficial* internal protocol (see [Star rating](#star-rating)).
 
@@ -109,7 +115,8 @@ instead (portable mode).
 | `src/config.rs`, `src/model.rs`, `src/demo.rs` | Settings, data model, demo mode |
 | `vendor/roon-api` | Copy of `roon-api` 0.5.3 with `get_queue` and `play_from_here` added |
 | `assets/` | Icon, manifest (DPI), version info |
-| `examples/` | Render test (PNG) and tests of the internal protocol against a fake Core |
+| `docs/` | Images for this README |
+| `examples/` | Render test (PNG), README images (`screenshots`), tests of the internal protocol against a fake Core |
 | `tools/fake-core/` | Small Python fake Cores for those tests |
 
 Code comments are in German.

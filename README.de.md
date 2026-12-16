@@ -12,6 +12,12 @@ Bildschirmposition und bleibt entweder stehen oder erscheint nur, wenn ein neuer
 - Scharf bei jeder Windows-Skalierung (Per-Monitor-DPI)
 - Bedienung im Panel selbst und über das Tray-Symbol, Einstellungen werden gespeichert
 
+<p align="center">
+  <img src="docs/panel.png" alt="Schmales Panel mit Cover, Titel, Fortschritt, Steuerung und Sterne-Bewertung" width="430">
+  <img src="docs/panel-expanded.png" alt="Panel mit eingeblendeten Rand-Buttons und nach oben aufgeklappter Wiedergabeliste" width="430">
+</p>
+<p align="center"><sub>Links: im Ruhezustand. Rechts: Maus an den Rändern, Wiedergabeliste offen. Mit dem Renderer der App erzeugt; Titel und Cover sind ausgedacht.</sub></p>
+
 > **Status:** Getestet unter Windows 11 Pro mit Roon 2.75 (Build 1727, production), Dezember 2026.
 > Die Sterne-Bewertung nutzt Roons *inoffizielles* internes Protokoll (siehe [Sterne-Bewertung](#sterne-bewertung)).
 
@@ -109,7 +115,8 @@ dieser Ordner benutzt (portabler Betrieb).
 | `src/config.rs`, `src/model.rs`, `src/demo.rs` | Einstellungen, Datenmodell, Demo-Modus |
 | `vendor/roon-api` | Kopie von `roon-api` 0.5.3, ergänzt um `get_queue` und `play_from_here` |
 | `assets/` | Symbol, Manifest (DPI), Versionsinfo |
-| `examples/` | Render-Test (PNG) und Tests des internen Protokolls gegen einen Fake-Core |
+| `docs/` | Bilder für diese README |
+| `examples/` | Render-Test (PNG), README-Bilder (`screenshots`), Tests des internen Protokolls gegen einen Fake-Core |
 | `tools/fake-core/` | Kleine Fake-Cores in Python für diese Tests |
 
 ## Bauen
