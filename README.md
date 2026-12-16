@@ -126,7 +126,11 @@ The workflow `.github/workflows/build.yml` builds the EXE on GitHub:
   push, then on GitHub go to *Releases → Draft a new release*, create the tag `v` + that version
   (e.g. `v1.0.0`) and click *Publish release*. The workflow then attaches `RoonNowPlaying.exe`,
   the ZIP and `SHA256SUMS.txt` to the release. If tag and `Cargo.toml` do not match, it stops.
-- *Actions → Build → Run workflow* starts a build by hand.
+- Alternatively, without a browser (e.g. in the GitHub mobile app): *Actions → Build → Run workflow*,
+  branch `main`, switch on **"Release veröffentlichen"** and run it. The workflow builds the EXE and
+  creates the release `v` + version from `Cargo.toml` with release notes generated from the commits.
+  If that release already exists, it stops; raise the version first. With the switch off, it only
+  builds.
 
 ### On Windows
 

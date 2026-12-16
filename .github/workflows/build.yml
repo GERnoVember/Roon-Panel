@@ -1,8 +1,10 @@
 # Baut die Windows-EXE auf GitHub.
 #
 # - Bei jedem Push auf main und bei Pull Requests: Tests + EXE als Artefakt (Download im Lauf)
-# - Von Hand: Actions → "Build" → "Run workflow"
-# - Bei einem veröffentlichten Release (z. B. Tag v1.0.0): EXE und ZIP werden an das Release gehängt.
+# - Von Hand (auch in der GitHub-App): Actions → "Build" → "Run workflow"
+#   Mit "Release veröffentlichen" = an wird aus main ein Release v<Version aus Cargo.toml> erstellt,
+#   EXE, ZIP und Prüfsummen hängen daran. Gibt es das Release schon, bricht der Lauf ab.
+# - Bei einem im Browser veröffentlichten Release (z. B. Tag v1.0.0): EXE und ZIP werden angehängt.
 #   Der Tag muss zur Version in Cargo.toml passen, sonst bricht der Lauf ab.
 
 name: Build
@@ -12,6 +14,11 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      release:
+        description: "Release veröffentlichen (Version aus Cargo.toml)"
+        type: boolean
+        default: false
   release:
     types: [published]
 
@@ -43,9 +50,21 @@ jobs:
       - name: Version prüfen
         id: version
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           VERSION=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name=="roon-nowplaying") | .version')
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          if [ "${{ inputs.release }}" = "true" ]; then
+            if [ "${{ github.ref }}" != "refs/heads/main" ]; then
+              echo "::error::Releases nur von main (gewählt: ${{ github.ref_name }})"
+              exit 1
+            fi
+            if gh release view "v$VERSION" >/dev/null 2>&1; then
+              echo "::error::Release v$VERSION gibt es schon. Erst die Version in Cargo.toml erhöhen."
+              exit 1
+            fi
+          fi
           if [ "${{ github.event_name }}" = "release" ]; then
             TAG="${{ github.event.release.tag_name }}"
             if [ "${TAG#v}" != "$VERSION" ]; then
@@ -88,3 +107,12 @@ jobs:
         run: |
           gh release upload "${{ github.event.release.tag_name }}" \
             dist/RoonNowPlaying.exe dist/*.zip dist/SHA256SUMS.txt --clobber
+
+      - name: Release erstellen (von Hand angestoßen)
+        if: github.event_name == 'workflow_dispatch' && inputs.release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          V=${{ steps.version.outputs.version }}
+          gh release create "v$V" dist/RoonNowPlaying.exe dist/*.zip dist/SHA256SUMS.txt \
+            --target "$GITHUB_SHA" --title "v$V" --generate-notes
