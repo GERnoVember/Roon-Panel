@@ -2,8 +2,6 @@
 
 #[cfg(windows)]
 mod app;
-#[cfg(windows)]
-mod roon;
 
 #[cfg(windows)]
 fn main() {

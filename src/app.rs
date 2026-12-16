@@ -1,5 +1,5 @@
 //! Windows-Oberfläche: Overlay-Fenster (Layered Window), Tray-Symbol, Menü, Hotkey.
-use crate::roon;
+use roon_nowplaying::roon;
 use roon_nowplaying::config::{Config, Corner, Mode};
 use roon_nowplaying::demo::{self, DEMO_ZONE_ID, Demo};
 use roon_nowplaying::model::{Ctl, Msg, OutputVol, PlayState, QueueEntry, Req, VolKind, ZoneInfo, fmt_time};
@@ -69,6 +69,7 @@ fn init_log(dir: &Path) {
     }
     let f = std::fs::OpenOptions::new().create(true).append(true).open(path).ok();
     let _ = LOG.set(Mutex::new(f));
+    roon_nowplaying::log::set_sink(log);
 }
 
 pub fn log(msg: &str) {
@@ -2414,7 +2415,7 @@ pub fn run() {
             let _ = tx.send(m);
             let _ = PostMessageW(Some(HWND(h as *mut c_void)), WM_APP_ROON, WPARAM(0), LPARAM(0));
         });
-        roon::spawn(notify, req_rx, dir.join("roon-pairing.json"));
+        roon::spawn(notify, req_rx, dir.join("roon-pairing.json"), Default::default());
 
         HOOK_WINS.with(|c| c.set([ctrl.0 as isize, overlay.0 as isize, drawer_hwnd.0 as isize]));
         let mut app = App {

@@ -1,6 +1,6 @@
 //! Hintergrund-Thread: Verbindung zum Roon Core, Zonen-Abo und Cover-Abruf.
 use roon_api::{Core, FileStateStore, ImageOptions, RoonClientBuilder, RoonEvent, ZoneEvent};
-use roon_nowplaying::model::{Ctl, Msg, OutputVol, PlayState, QueueEntry, Req, Track, VolKind, ZoneInfo};
+use crate::model::{Ctl, Msg, OutputVol, PlayState, QueueEntry, Req, Track, VolKind, ZoneInfo};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -10,7 +10,22 @@ use tokio::sync::mpsc::UnboundedReceiver;
 
 pub type Notify = Arc<dyn Fn(Msg) + Send + Sync>;
 
-pub fn spawn(notify: Notify, req_rx: UnboundedReceiver<Req>, state_path: PathBuf) {
+/// Wie sich die Erweiterung in Roon (Einstellungen → Erweiterungen) zeigt.
+#[derive(Clone, Debug)]
+pub struct Extension {
+    pub id: String,
+    pub name: String,
+    /// Kantenlänge der abgerufenen Cover in Pixeln
+    pub cover_px: u32,
+}
+
+impl Default for Extension {
+    fn default() -> Self {
+        Self { id: "local.roon.nowplaying.overlay".into(), name: "Now Playing Overlay".into(), cover_px: 240 }
+    }
+}
+
+pub fn spawn(notify: Notify, req_rx: UnboundedReceiver<Req>, state_path: PathBuf, ext: Extension) {
     std::thread::spawn(move || {
         let rt = match tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -23,7 +38,7 @@ pub fn spawn(notify: Notify, req_rx: UnboundedReceiver<Req>, state_path: PathBuf
                 return;
             }
         };
-        rt.block_on(run(notify, req_rx, state_path));
+        rt.block_on(run(notify, req_rx, state_path, ext));
     });
 }
 
@@ -96,11 +111,12 @@ fn convert_queue_item(q: &roon_api::QueueItem) -> QueueEntry {
     QueueEntry { id: q.queue_item_id, title, artist, length: q.length }
 }
 
-async fn run(notify: Notify, mut req_rx: UnboundedReceiver<Req>, state_path: PathBuf) {
-    crate::app::log(&format!("Roon-Zustand: {}", state_path.display()));
+async fn run(notify: Notify, mut req_rx: UnboundedReceiver<Req>, state_path: PathBuf, ext: Extension) {
+    crate::log::log(&format!("Roon-Zustand: {}", state_path.display()));
+    let cover_px = ext.cover_px;
     let client = match RoonClientBuilder::new(
-        "local.roon.nowplaying.overlay",
-        "Now Playing Overlay",
+        &ext.id,
+        &ext.name,
         env!("CARGO_PKG_VERSION"),
         "privat",
         "nobody@example.invalid",
@@ -133,21 +149,21 @@ async fn run(notify: Notify, mut req_rx: UnboundedReceiver<Req>, state_path: Pat
                     let addr = core_addr.lock().ok().and_then(|g| g.clone());
                     let notify = notify.clone();
                     tokio::task::spawn_blocking(move || {
-                        let log = |m: &str| crate::app::log(m);
+                        let log = |m: &str| crate::log::log(m);
                         let (key, res) = match (req, addr) {
                             (Req::ReadRating { key, .. } | Req::SetRating { key, .. }, None) => {
                                 (key, Err("Roon Core noch nicht gefunden".to_string()))
                             }
                             (Req::ReadRating { zone, key, expect }, Some((host, id))) => {
-                                (key, roon_nowplaying::internal::read_rating(&host, &id, &zone, &expect, log))
+                                (key, crate::internal::read_rating(&host, &id, &zone, &expect, log))
                             }
                             (Req::SetRating { zone, key, expect, stars }, Some((host, id))) => {
-                                (key, roon_nowplaying::internal::set_rating(&host, &id, &zone, &expect, stars, log))
+                                (key, crate::internal::set_rating(&host, &id, &zone, &expect, stars, log))
                             }
                             _ => return,
                         };
                         if let Err(e) = &res {
-                            crate::app::log(&format!("intern: Bewertung: {e}"));
+                            crate::log::log(&format!("intern: Bewertung: {e}"));
                         }
                         notify(Msg::Rating(key, res));
                     });
@@ -164,7 +180,7 @@ async fn run(notify: Notify, mut req_rx: UnboundedReceiver<Req>, state_path: Pat
                                 Ctl::Next => roon_api::ControlAction::Next,
                             };
                             if let Err(e) = c.transport().control(&zone, action).await {
-                                crate::app::log(&format!("Steuerung: {e}"));
+                                crate::log::log(&format!("Steuerung: {e}"));
                             }
                         }
                         continue;
@@ -173,7 +189,7 @@ async fn run(notify: Notify, mut req_rx: UnboundedReceiver<Req>, state_path: Pat
                         if let Some(c) = &c {
                             for (out, v) in list {
                                 if let Err(e) = c.transport().change_volume(&out, roon_api::VolumeMode::Absolute, v).await {
-                                    crate::app::log(&format!("Lautstärke: {e}"));
+                                    crate::log::log(&format!("Lautstärke: {e}"));
                                 }
                             }
                         }
@@ -183,7 +199,7 @@ async fn run(notify: Notify, mut req_rx: UnboundedReceiver<Req>, state_path: Pat
                         if let Some(c) = &c {
                             for out in outs {
                                 if let Err(e) = c.transport().change_volume(&out, roon_api::VolumeMode::RelativeStep, n as f64).await {
-                                    crate::app::log(&format!("Lautstärke: {e}"));
+                                    crate::log::log(&format!("Lautstärke: {e}"));
                                 }
                             }
                         }
@@ -194,7 +210,7 @@ async fn run(notify: Notify, mut req_rx: UnboundedReceiver<Req>, state_path: Pat
                             let how = if on { roon_api::MuteAction::Mute } else { roon_api::MuteAction::Unmute };
                             for out in outs {
                                 if let Err(e) = c.transport().mute(&out, how).await {
-                                    crate::app::log(&format!("Stumm: {e}"));
+                                    crate::log::log(&format!("Stumm: {e}"));
                                 }
                             }
                         }
@@ -208,11 +224,11 @@ async fn run(notify: Notify, mut req_rx: UnboundedReceiver<Req>, state_path: Pat
                     match req {
                         Req::Cover(key) => {
                             let img = match c {
-                                Some(c) => fetch_cover(&c, &key, fallback).await,
+                                Some(c) => fetch_cover(&c, &key, fallback, cover_px).await,
                                 None => None,
                             };
                             if img.is_none() {
-                                crate::app::log(&format!("Cover nicht geladen: {key}"));
+                                crate::log::log(&format!("Cover nicht geladen: {key}"));
                             }
                             notify(Msg::Cover(key, img));
                         }
@@ -227,14 +243,14 @@ async fn run(notify: Notify, mut req_rx: UnboundedReceiver<Req>, state_path: Pat
                                 None => Err("nicht mit Roon verbunden".into()),
                             };
                             if let Err(e) = &res {
-                                crate::app::log(&format!("Wiedergabeliste: {e}"));
+                                crate::log::log(&format!("Wiedergabeliste: {e}"));
                             }
                             notify(Msg::Queue(zone, res));
                         }
                         Req::PlayFromHere(zone, id) => {
                             if let Some(c) = c {
                                 if let Err(e) = c.transport().play_from_here(&zone, id).await {
-                                    crate::app::log(&format!("play_from_here: {e}"));
+                                    crate::log::log(&format!("play_from_here: {e}"));
                                 }
                             }
                         }
@@ -261,7 +277,7 @@ async fn run(notify: Notify, mut req_rx: UnboundedReceiver<Req>, state_path: Pat
                 let (discovery, mut rx) = match roon_sood::SoodDiscovery::start().await {
                     Ok(x) => x,
                     Err(e) => {
-                        crate::app::log(&format!("Discovery-Fehler: {e}"));
+                        crate::log::log(&format!("Discovery-Fehler: {e}"));
                         notify(Msg::Status(format!("Netzwerkfehler bei der Suche ({e}) – neuer Versuch …")));
                         tokio::time::sleep(Duration::from_secs(10)).await;
                         continue;
@@ -282,7 +298,7 @@ async fn run(notify: Notify, mut req_rx: UnboundedReceiver<Req>, state_path: Pat
                 };
                 let name = found.name.clone().unwrap_or_else(|| "Roon Core".into());
                 let host = found.host.to_string();
-                crate::app::log(&format!("Core gefunden: {name} ({host}:{})", found.http_port));
+                crate::log::log(&format!("Core gefunden: {name} ({host}:{})", found.http_port));
                 disc_port.store(found.http_port, Ordering::SeqCst);
                 if let Ok(mut g) = core_addr.lock() {
                     *g = Some((host.clone(), found.core_id.clone()));
@@ -304,7 +320,7 @@ async fn run(notify: Notify, mut req_rx: UnboundedReceiver<Req>, state_path: Pat
                 match res {
                     Ok(_) => break, // CorePaired kommt über die Events
                     Err(e) => {
-                        crate::app::log(&format!("Verbindung zu {host} fehlgeschlagen: {e}"));
+                        crate::log::log(&format!("Verbindung zu {host} fehlgeschlagen: {e}"));
                         notify(Msg::Status(format!("Verbindung fehlgeschlagen ({e}) – suche erneut …")));
                         tokio::time::sleep(Duration::from_secs(5)).await;
                     }
@@ -318,7 +334,7 @@ async fn run(notify: Notify, mut req_rx: UnboundedReceiver<Req>, state_path: Pat
         match events.recv().await {
             Ok(RoonEvent::CoreFound { .. }) => {}
             Ok(RoonEvent::CorePaired(c)) => {
-                crate::app::log(&format!("Verbunden mit {} ({})", c.display_name(), c.display_version()));
+                crate::log::log(&format!("Verbunden mit {} ({})", c.display_name(), c.display_version()));
                 paired.store(true, Ordering::SeqCst);
                 notify(Msg::Status(format!("Verbunden mit {}", c.display_name())));
                 if let Ok(mut g) = core.lock() {
@@ -332,7 +348,7 @@ async fn run(notify: Notify, mut req_rx: UnboundedReceiver<Req>, state_path: Pat
                     let mut rx = match transport.subscribe_zones().await {
                         Ok(rx) => rx,
                         Err(e) => {
-                            crate::app::log(&format!("subscribe_zones fehlgeschlagen: {e}"));
+                            crate::log::log(&format!("subscribe_zones fehlgeschlagen: {e}"));
                             notify(Msg::Status(format!("Fehler beim Abonnieren der Zonen: {e}")));
                             return;
                         }
@@ -368,7 +384,7 @@ async fn run(notify: Notify, mut req_rx: UnboundedReceiver<Req>, state_path: Pat
                 });
             }
             Ok(RoonEvent::CoreLost { core_id }) | Ok(RoonEvent::CoreUnpaired { core_id }) => {
-                crate::app::log(&format!("Core getrennt: {core_id}"));
+                crate::log::log(&format!("Core getrennt: {core_id}"));
                 paired.store(false, Ordering::SeqCst);
                 generation.fetch_add(1, Ordering::SeqCst);
                 if let Ok(mut g) = core.lock() {
@@ -383,11 +399,11 @@ async fn run(notify: Notify, mut req_rx: UnboundedReceiver<Req>, state_path: Pat
     }
 }
 
-async fn fetch_cover(core: &Core, key: &str, fallback_port: u16) -> Option<image::RgbaImage> {
+async fn fetch_cover(core: &Core, key: &str, fallback_port: u16, px: u32) -> Option<image::RgbaImage> {
     let opts = ImageOptions {
         scale: Some("fit".into()),
-        width: Some(240),
-        height: Some(240),
+        width: Some(px),
+        height: Some(px),
         format: Some("image/jpeg".into()),
     };
     let decode = |bytes: &[u8]| image::load_from_memory(bytes).ok().map(|i| i.to_rgba8());

@@ -1,11 +1,15 @@
-# Baut die Windows-EXE auf GitHub.
+# Baut die Windows-EXE und die Android-App (APK) auf GitHub.
 #
-# - Bei jedem Push auf main und bei Pull Requests: Tests + EXE als Artefakt (Download im Lauf)
+# - Bei jedem Push auf main und bei Pull Requests: Tests, EXE und APK als Artefakte (Download im Lauf)
 # - Von Hand (auch in der GitHub-App): Actions → "Build" → "Run workflow"
 #   Mit "Release veröffentlichen" = an wird aus main ein Release v<Version aus Cargo.toml> erstellt,
-#   EXE, ZIP und Prüfsummen hängen daran. Gibt es das Release schon, bricht der Lauf ab.
-# - Bei einem im Browser veröffentlichten Release (z. B. Tag v1.0.0): EXE und ZIP werden angehängt.
+#   EXE, APK, ZIP und Prüfsummen hängen daran. Gibt es das Release schon, bricht der Lauf ab.
+# - Bei einem im Browser veröffentlichten Release (z. B. Tag v1.0.0): die Dateien werden angehängt.
 #   Der Tag muss zur Version in Cargo.toml passen, sonst bricht der Lauf ab.
+#
+# Signatur der APK: Ist das Secret ANDROID_KEYSTORE_BASE64 (mit ANDROID_KEYSTORE_PASSWORD,
+# ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD) gesetzt, wird damit signiert, sonst mit einem
+# Debug-Schlüssel des Laufs (Updates erfordern dann Deinstallieren).
 
 name: Build
 
@@ -26,34 +30,19 @@ permissions:
   contents: read
 
 jobs:
-  windows-exe:
+  version:
     runs-on: ubuntu-24.04
-    permissions:
-      contents: write   # nur für das Anhängen an ein Release nötig
-    env:
-      TARGET: x86_64-pc-windows-gnu
-      CARGO_TERM_COLOR: always
+    outputs:
+      version: ${{ steps.v.outputs.version }}
     steps:
       - uses: actions/checkout@v7
-
-      - name: Rust installieren
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: x86_64-pc-windows-gnu
-
-      - name: MinGW installieren (Linker und windres)
-        run: sudo apt-get update -q && sudo apt-get install -y -q gcc-mingw-w64-x86-64
-
-      - name: Cache
-        uses: Swatinem/rust-cache@v2
-
       - name: Version prüfen
-        id: version
+        id: v
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          VERSION=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name=="roon-nowplaying") | .version')
+          VERSION=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           if [ "${{ inputs.release }}" = "true" ]; then
             if [ "${{ github.ref }}" != "refs/heads/main" ]; then
@@ -74,6 +63,26 @@ jobs:
           fi
           echo "Version $VERSION"
 
+  windows-exe:
+    needs: version
+    runs-on: ubuntu-24.04
+    env:
+      TARGET: x86_64-pc-windows-gnu
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Rust installieren
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnu
+
+      - name: MinGW installieren (Linker und windres)
+        run: sudo apt-get update -q && sudo apt-get install -y -q gcc-mingw-w64-x86-64
+
+      - name: Cache
+        uses: Swatinem/rust-cache@v2
+
       - name: Tests
         run: cargo test --lib --locked
 
@@ -83,36 +92,125 @@ jobs:
       - name: Paket zusammenstellen
         shell: bash
         run: |
-          V=${{ steps.version.outputs.version }}
+          V=${{ needs.version.outputs.version }}
           mkdir -p dist/pkg
           cp target/$TARGET/release/roon-nowplaying.exe dist/RoonNowPlaying.exe
           cp dist/RoonNowPlaying.exe LICENSE THIRD_PARTY_NOTICES.md README.md README.de.md dist/pkg/
           (cd dist/pkg && zip -q -9 ../RoonNowPlaying-$V-windows-x64.zip *)
-          (cd dist && sha256sum RoonNowPlaying.exe RoonNowPlaying-$V-windows-x64.zip > SHA256SUMS.txt)
-          cat dist/SHA256SUMS.txt
+          rm -rf dist/pkg
 
       - name: Als Artefakt hochladen
         uses: actions/upload-artifact@v7
         with:
-          name: RoonNowPlaying-${{ steps.version.outputs.version }}
-          path: |
-            dist/RoonNowPlaying.exe
-            dist/*.zip
-            dist/SHA256SUMS.txt
+          name: windows
+          path: dist/
 
-      - name: An das Release hängen
+  android-apk:
+    needs: version
+    runs-on: ubuntu-24.04
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Rust installieren
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: android/rust
+
+      - name: cargo-ndk installieren
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
+
+      - name: Java
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Android SDK
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0" > /dev/null
+
+      - name: Native Bibliothek (Rust)
+        working-directory: android/rust
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          cargo ndk -t arm64-v8a -P 31 -o ../app/src/main/jniLibs build --release --locked
+          ls -la ../app/src/main/jniLibs/arm64-v8a
+
+      - name: Gradle
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: "8.14.3"
+
+      - name: Signaturschlüssel
+        shell: bash
+        env:
+          KS: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KS" ]; then
+            echo "$KS" | base64 -d > "$RUNNER_TEMP/release.jks"
+            echo "ANDROID_KEYSTORE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+            echo "Signiere mit dem hinterlegten Schlüssel"
+          else
+            echo "::warning::Kein Signaturschlüssel hinterlegt – APK wird mit einem Debug-Schlüssel signiert"
+          fi
+
+      - name: APK bauen
+        working-directory: android
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: gradle --no-daemon --stacktrace assembleRelease
+
+      - name: Paket zusammenstellen
+        run: |
+          mkdir -p dist
+          cp android/app/build/outputs/apk/release/app-release.apk dist/RoonPanel.apk
+          ls -la dist
+
+      - name: Als Artefakt hochladen
+        uses: actions/upload-artifact@v7
+        with:
+          name: android
+          path: dist/
+
+  publish:
+    needs: [version, windows-exe, android-apk]
+    if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.release)
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Prüfsummen
+        run: |
+          cd dist
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: An das Release hängen (im Browser erstellt)
         if: github.event_name == 'release'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release upload "${{ github.event.release.tag_name }}" \
-            dist/RoonNowPlaying.exe dist/*.zip dist/SHA256SUMS.txt --clobber
+        run: gh release upload "${{ github.event.release.tag_name }}" dist/* --clobber -R "${{ github.repository }}"
 
       - name: Release erstellen (von Hand angestoßen)
-        if: github.event_name == 'workflow_dispatch' && inputs.release
+        if: github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          V=${{ steps.version.outputs.version }}
-          gh release create "v$V" dist/RoonNowPlaying.exe dist/*.zip dist/SHA256SUMS.txt \
+          V=${{ needs.version.outputs.version }}
+          gh release create "v$V" dist/* -R "${{ github.repository }}" \
             --target "$GITHUB_SHA" --title "v$V" --generate-notes

@@ -1,0 +1,269 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Widget 4×2: wie das Windows-Panel – Cover mit Sternen links, rechts Titel, Fortschritt, Steuerung -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/widget_bg"
+    android:orientation="horizontal"
+    android:padding="12dp">
+
+    <!-- Cover und Sterne -->
+    <LinearLayout
+        android:layout_width="wrap_content"
+        android:layout_height="match_parent"
+        android:gravity="center_horizontal"
+        android:orientation="vertical">
+
+        <ImageView
+            android:id="@+id/cover"
+            android:layout_width="84dp"
+            android:layout_height="84dp"
+            android:background="@drawable/cover_bg"
+            android:clipToOutline="true"
+            android:contentDescription="@string/open_roon"
+            android:scaleType="centerCrop"
+            android:src="@drawable/cover_placeholder" />
+
+        <FrameLayout
+            android:layout_width="84dp"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:minHeight="22dp">
+
+            <LinearLayout
+                android:id="@+id/stars"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="center"
+                android:orientation="horizontal">
+
+                <ImageView
+                    android:id="@+id/star1"
+                    android:layout_width="16.8dp"
+                    android:layout_height="22dp"
+                    android:contentDescription="@string/star1"
+                    android:paddingHorizontal="1dp"
+                    android:src="@drawable/ic_star_off" />
+
+                <ImageView
+                    android:id="@+id/star2"
+                    android:layout_width="16.8dp"
+                    android:layout_height="22dp"
+                    android:contentDescription="@string/star2"
+                    android:paddingHorizontal="1dp"
+                    android:src="@drawable/ic_star_off" />
+
+                <ImageView
+                    android:id="@+id/star3"
+                    android:layout_width="16.8dp"
+                    android:layout_height="22dp"
+                    android:contentDescription="@string/star3"
+                    android:paddingHorizontal="1dp"
+                    android:src="@drawable/ic_star_off" />
+
+                <ImageView
+                    android:id="@+id/star4"
+                    android:layout_width="16.8dp"
+                    android:layout_height="22dp"
+                    android:contentDescription="@string/star4"
+                    android:paddingHorizontal="1dp"
+                    android:src="@drawable/ic_star_off" />
+
+                <ImageView
+                    android:id="@+id/star5"
+                    android:layout_width="16.8dp"
+                    android:layout_height="22dp"
+                    android:contentDescription="@string/star5"
+                    android:paddingHorizontal="1dp"
+                    android:src="@drawable/ic_star_off" />
+            </LinearLayout>
+
+            <TextView
+                android:id="@+id/rating_note"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="center"
+                android:singleLine="true"
+                android:textColor="#80FFFFFF"
+                android:textSize="10sp"
+                android:visibility="gone" />
+        </FrameLayout>
+    </LinearLayout>
+
+    <!-- Texte und Steuerung -->
+    <LinearLayout
+        android:layout_width="0dp"
+        android:layout_height="match_parent"
+        android:layout_marginStart="12dp"
+        android:layout_weight="1"
+        android:orientation="vertical">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal">
+
+            <LinearLayout
+                android:id="@+id/texts"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:orientation="vertical">
+
+                <TextView
+                    android:id="@+id/title"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:ellipsize="end"
+                    android:singleLine="true"
+                    android:textColor="#F2FFFFFF"
+                    android:textSize="15sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/artist"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:ellipsize="end"
+                    android:singleLine="true"
+                    android:textColor="#C8FFFFFF"
+                    android:textSize="13sp" />
+
+                <TextView
+                    android:id="@+id/album"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:ellipsize="end"
+                    android:singleLine="true"
+                    android:textColor="#80FFFFFF"
+                    android:textSize="12sp" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:orientation="vertical">
+
+                <ImageView
+                    android:id="@+id/btn_queue"
+                    android:layout_width="28dp"
+                    android:layout_height="26dp"
+                    android:contentDescription="@string/queue"
+                    android:padding="4dp"
+                    android:src="@drawable/ic_queue" />
+
+                <ImageView
+                    android:id="@+id/btn_zone"
+                    android:layout_width="28dp"
+                    android:layout_height="26dp"
+                    android:contentDescription="@string/zone"
+                    android:padding="4dp"
+                    android:src="@drawable/ic_zone" />
+            </LinearLayout>
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/progress_row"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/time_pos"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:minWidth="30dp"
+                android:textColor="#99FFFFFF"
+                android:textSize="11sp" />
+
+            <ProgressBar
+                android:id="@+id/progress"
+                style="@android:style/Widget.Material.ProgressBar.Horizontal"
+                android:layout_width="0dp"
+                android:layout_height="4dp"
+                android:layout_marginHorizontal="6dp"
+                android:layout_weight="1"
+                android:max="1000"
+                android:progressBackgroundTint="#40FFFFFF"
+                android:progressTint="#F2FFFFFF" />
+
+            <TextView
+                android:id="@+id/time_len"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:gravity="end"
+                android:minWidth="30dp"
+                android:textColor="#99FFFFFF"
+                android:textSize="11sp" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/controls"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <ImageView
+                android:id="@+id/btn_prev"
+                android:layout_width="28dp"
+                android:layout_height="30dp"
+                android:contentDescription="@string/prev"
+                android:padding="5dp"
+                android:src="@drawable/ic_prev" />
+
+            <ImageView
+                android:id="@+id/btn_play"
+                android:layout_width="30dp"
+                android:layout_height="30dp"
+                android:layout_marginHorizontal="2dp"
+                android:background="@drawable/play_bg"
+                android:contentDescription="@string/play"
+                android:padding="7dp"
+                android:src="@drawable/ic_play" />
+
+            <ImageView
+                android:id="@+id/btn_next"
+                android:layout_width="28dp"
+                android:layout_height="30dp"
+                android:contentDescription="@string/next"
+                android:padding="5dp"
+                android:src="@drawable/ic_next" />
+
+            <FrameLayout
+                android:layout_width="0dp"
+                android:layout_height="1dp"
+                android:layout_weight="1" />
+
+            <ImageView
+                android:id="@+id/btn_vol_down"
+                android:layout_width="26dp"
+                android:layout_height="30dp"
+                android:contentDescription="@string/vol_down"
+                android:padding="6dp"
+                android:src="@drawable/ic_minus" />
+
+            <TextView
+                android:id="@+id/vol_label"
+                android:layout_width="wrap_content"
+                android:layout_height="30dp"
+                android:contentDescription="@string/mute"
+                android:gravity="center"
+                android:minWidth="28dp"
+                android:paddingHorizontal="2dp"
+                android:textColor="#C8FFFFFF"
+                android:textSize="12sp" />
+
+            <ImageView
+                android:id="@+id/btn_vol_up"
+                android:layout_width="26dp"
+                android:layout_height="30dp"
+                android:contentDescription="@string/vol_up"
+                android:padding="6dp"
+                android:src="@drawable/ic_plus" />
+        </LinearLayout>
+    </LinearLayout>
+</LinearLayout>

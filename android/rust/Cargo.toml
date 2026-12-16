@@ -1,0 +1,28 @@
+[package]
+name = "roonpanel-android"
+version = "1.0.0"
+license = "MIT"
+edition = "2024"
+publish = false
+
+# Native Bibliothek für die Android-App (libroonpanel.so), wird über JNI geladen.
+[lib]
+name = "roonpanel"
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[dependencies]
+roon-nowplaying = { path = "../.." }
+jni = "0.21.1"
+serde_json = "1"
+tokio = { version = "1", features = ["sync"] }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[patch.crates-io]
+roon-api = { path = "../../vendor/roon-api" }
