@@ -37,6 +37,7 @@ const TIMER_TICK: usize = 1;
 const TIMER_ANIM: usize = 2;
 const TIMER_MARQUEE: usize = 3;
 const TIMER_FADE: usize = 4;
+const TIMER_DR_MARQUEE: usize = 5;
 const HOTKEY_ID: i32 = 1;
 const CMD_BASE: usize = 1000;
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -499,6 +500,8 @@ struct Drawer {
     hover: Option<usize>,
     /// (Zeile, Sterne) unter der Maus – Vorschau der Bewertung im Verlauf
     star_hover: Option<(usize, u8)>,
+    /// Beginn des Lauftexts der Zeile unter der Maus
+    marquee_at: Option<Instant>,
     /// Zeile → Index im Verlauf (None = keine Verlaufszeile)
     hist_index: Vec<Option<usize>>,
     pressed: Option<usize>,
@@ -1938,6 +1941,7 @@ impl App {
             scroll: self.dr.scroll,
             hover: self.dr.hover,
             star_hover: self.dr.star_hover,
+            marquee: self.dr.marquee_at.map(|t| t.elapsed().as_secs_f32()),
             opens_up: self.dr.opens_up,
             mark: if self.dr.kind == DrawerKind::Queue { Mark::Play } else { Mark::Check },
             x0: render::card_bounds(self.cols).0,
@@ -2066,10 +2070,33 @@ impl App {
         let h = self.dr_hit(lp);
         let sh = h.and_then(|i| self.dr_star_hit(i, lp).map(|k| (i, k)));
         if h != self.dr.hover || sh != self.dr.star_hover {
+            if h != self.dr.hover {
+                self.set_dr_marquee(h.is_some());
+            }
             self.dr.hover = h;
             self.dr.star_hover = sh;
             self.drawer_redraw();
         }
+    }
+
+    /// Lauftext für die Zeile unter der Maus starten bzw. stoppen
+    fn set_dr_marquee(&mut self, on: bool) {
+        self.dr.marquee_at = on.then(Instant::now);
+        unsafe {
+            if on {
+                SetTimer(Some(self.ctrl), TIMER_DR_MARQUEE, 33, None);
+            } else {
+                let _ = KillTimer(Some(self.ctrl), TIMER_DR_MARQUEE);
+            }
+        }
+    }
+
+    fn dr_marquee_step(&mut self) {
+        if !self.dr.open || self.dr.hover.is_none() {
+            self.set_dr_marquee(false);
+            return;
+        }
+        self.drawer_redraw();
     }
 
     /// Stern unter der Maus in einer Verlaufszeile (nur wenn dort Sterne stehen)
@@ -2084,6 +2111,7 @@ impl App {
 
     fn dr_mouse_leave(&mut self) {
         self.dr.tracking = false;
+        self.set_dr_marquee(false);
         if self.dr.hover.is_some() || self.dr.star_hover.is_some() {
             self.dr.hover = None;
             self.dr.star_hover = None;
@@ -2477,6 +2505,7 @@ unsafe extern "system" fn ctrl_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             TIMER_ANIM => with_app(|a| a.anim_step()).is_some(),
             TIMER_MARQUEE => with_app(|a| a.marquee_step()).is_some(),
             TIMER_FADE => with_app(|a| a.fade_step()).is_some(),
+            TIMER_DR_MARQUEE => with_app(|a| a.dr_marquee_step()).is_some(),
             _ => false,
         },
         WM_DISPLAYCHANGE | WM_SETTINGCHANGE | WM_DPICHANGED => {
@@ -2663,6 +2692,7 @@ pub fn run() {
                 scroll: 0,
                 hover: None,
                 star_hover: None,
+                marquee_at: None,
                 hist_index: Vec::new(),
                 pressed: None,
                 opens_up: true,

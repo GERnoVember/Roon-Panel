@@ -93,6 +93,7 @@ fn main() {
         scroll: 0,
         hover: Some(2),
         star_hover: Some((2, 9)),
+        marquee: None,
         opens_up: true,
         mark: Mark::Play,
         x0,

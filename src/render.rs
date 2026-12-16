@@ -1206,6 +1206,8 @@ pub struct ListView<'a> {
     pub hover: Option<usize>,
     /// (Zeile, Sterne) unter der Maus – Vorschau
     pub star_hover: Option<(usize, u8)>,
+    /// Lauftext der Zeile unter der Maus: Sekunden seit Beginn des Hoverns
+    pub marquee: Option<f32>,
     pub opens_up: bool,
     pub mark: Mark,
     /// Kartenkanten (wie das Panel)
@@ -1358,7 +1360,19 @@ impl Renderer {
             }
             let maxw = right - tx - dw - if dw > 0.0 { 14.0 * s } else { 0.0 };
             let alpha = if !row.enabled { 0.5 } else if row.marked { 1.0 } else if row.dim { 0.6 } else { 0.88 };
-            f.draw(&mut pm, &row.text, if row.marked { 1 } else { 0 }, 13.0 * s, tx, base, maxw, fg, alpha);
+            let font = if row.marked { 1 } else { 0 };
+            let px = 13.0 * s;
+            let overflow = f.measure(&row.text, font, px) - maxw;
+            match v.marquee {
+                // Zu lange Zeile unter der Maus läuft durch, sonst endet sie mit „…“
+                Some(t) if v.hover == Some(idx) && overflow > 0.0 => {
+                    let offset = marquee_offset(t, overflow / s) * s;
+                    f.draw_scrolled(&mut pm, &row.text, font, px, tx, base, maxw, offset, fg, alpha);
+                }
+                _ => {
+                    f.draw(&mut pm, &row.text, font, px, tx, base, maxw, fg, alpha);
+                }
+            }
         }
 
         // Scrollbalken
