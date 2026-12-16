@@ -38,6 +38,7 @@ const TIMER_ANIM: usize = 2;
 const TIMER_MARQUEE: usize = 3;
 const TIMER_FADE: usize = 4;
 const TIMER_DR_MARQUEE: usize = 5;
+const TIMER_JUMP: usize = 6;
 const HOTKEY_ID: i32 = 1;
 const CMD_BASE: usize = 1000;
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -489,6 +490,30 @@ enum DrawerKind {
 /// Aufklappliste (Wiedergabeliste bzw. Wiedergabegeräte)
 /// So viele gespielte Titel zeigt die Wiedergabeliste
 const HISTORY_ROWS: usize = 20;
+/// Höchstens so oft „Zurück“ beim Zurückspringen zu einem gespielten Titel
+const JUMP_MAX_STEPS: u32 = 20;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum JumpPhase {
+    /// Erst pausieren, damit die Titel dazwischen nicht anspielen
+    Pausing,
+    /// „Zurück“ gesendet, warten auf den Titelwechsel
+    Stepping,
+}
+
+/// Zurückspringen zu einem gespielten Titel: Schritt für Schritt „Zurück“,
+/// nach jedem Schritt prüfen, ob der gewünschte Titel läuft.
+struct Jump {
+    zone: String,
+    title: String,
+    length: Option<f64>,
+    was_playing: bool,
+    phase: JumpPhase,
+    steps: u32,
+    misses: u32,
+    key_at_send: Option<String>,
+    sent_at: Instant,
+}
 
 struct Drawer {
     kind: DrawerKind,
@@ -563,6 +588,7 @@ struct App {
     history_busy: HashSet<i64>,
     /// Anzahl Verlaufszeilen in der offenen Liste (für die Scrollposition)
     hist_rows_shown: usize,
+    jump: Option<Jump>,
     /// Bewertung des angezeigten Titels
     rating_view: RatingView,
     rating_read: Option<Instant>,
@@ -1459,9 +1485,18 @@ impl App {
                     self.open_drawer(DrawerKind::Monitors, rows, actions, String::new());
                 }
             }
-            Hit::Prev => self.control(Ctl::Prev),
-            Hit::PlayPause => self.control(Ctl::PlayPause),
-            Hit::Next => self.control(Ctl::Next),
+            Hit::Prev => {
+                self.cancel_jump();
+                self.control(Ctl::Prev)
+            }
+            Hit::PlayPause => {
+                self.cancel_jump();
+                self.control(Ctl::PlayPause)
+            }
+            Hit::Next => {
+                self.cancel_jump();
+                self.control(Ctl::Next)
+            }
             Hit::Mute => self.toggle_mute(),
             Hit::VolDown => self.step_volume(-1),
             Hit::VolUp => self.step_volume(1),
@@ -1622,6 +1657,140 @@ impl App {
         }
         let _ = self.req_tx.send(Req::SetHistoryRating { library_id: lib_id, expect, stars: new });
         self.build_queue_drawer();
+    }
+
+    // ------------------------------------------------ Zurückspringen zu einem gespielten Titel
+
+    fn is_target(&self, title: &str, length: Option<f64>) -> bool {
+        let Some(t) = self.current_entry().and_then(|e| e.z.track.as_ref()) else { return false };
+        let len_ok = match (t.length, length) {
+            (Some(a), Some(b)) => (a - b).abs() <= 1.5,
+            _ => true,
+        };
+        len_ok && t.title.trim().eq_ignore_ascii_case(title.trim())
+    }
+
+    fn start_jump(&mut self, title: &str, length: Option<f64>) {
+        if self.is_target(title, length) {
+            return;
+        }
+        let Some(e) = self.current_entry() else { return };
+        if self.demo.is_none() && !e.z.can_prev {
+            self.balloon("Zurückspringen nicht möglich", "Roon kann in dieser Wiedergabeliste nicht zurück.");
+            return;
+        }
+        let was_playing = e.z.state == PlayState::Playing;
+        let zone = e.z.id.clone();
+        log(&format!("Zurückspringen zu „{title}“ (läuft: {was_playing})"));
+        self.jump = Some(Jump {
+            zone,
+            title: title.to_string(),
+            length,
+            was_playing,
+            phase: JumpPhase::Pausing,
+            steps: 0,
+            misses: 0,
+            key_at_send: None,
+            sent_at: Instant::now(),
+        });
+        if was_playing {
+            self.control(Ctl::PlayPause);
+        }
+        unsafe {
+            SetTimer(Some(self.ctrl), TIMER_JUMP, 120, None);
+        }
+    }
+
+    fn cancel_jump(&mut self) {
+        if self.jump.take().is_some() {
+            log("Zurückspringen abgebrochen (Bedienung)");
+            unsafe {
+                let _ = KillTimer(Some(self.ctrl), TIMER_JUMP);
+            }
+        }
+    }
+
+    fn jump_send_prev(&mut self) {
+        let key = self.current_entry().and_then(|e| e.z.track_key());
+        if let Some(j) = self.jump.as_mut() {
+            j.key_at_send = key;
+            j.sent_at = Instant::now();
+            j.phase = JumpPhase::Stepping;
+        }
+        self.control(Ctl::Prev);
+    }
+
+    /// Ende: Wiedergabezustand wie vorher (lief es, wieder starten)
+    fn jump_finish(&mut self, ok: bool) {
+        let Some(j) = self.jump.take() else { return };
+        unsafe {
+            let _ = KillTimer(Some(self.ctrl), TIMER_JUMP);
+        }
+        let playing = self.current_entry().is_some_and(|e| e.z.state == PlayState::Playing);
+        if self.current.as_deref() == Some(j.zone.as_str()) && playing != j.was_playing {
+            self.control(Ctl::PlayPause);
+        }
+        log(&format!("Zurückspringen zu „{}“: {} nach {} Schritten", j.title, if ok { "erreicht" } else { "abgebrochen" }, j.steps));
+        if !ok {
+            self.balloon(
+                "Titel nicht erreichbar",
+                &format!("„{}“ ist nicht mehr in der aktuellen Wiedergabeliste dieser Zone.", j.title),
+            );
+        }
+    }
+
+    fn jump_step(&mut self) {
+        let Some(j) = self.jump.as_ref() else {
+            unsafe {
+                let _ = KillTimer(Some(self.ctrl), TIMER_JUMP);
+            }
+            return;
+        };
+        // Zone gewechselt oder verschwunden: aufhören
+        if self.current.as_deref() != Some(j.zone.as_str()) {
+            self.jump = None;
+            unsafe {
+                let _ = KillTimer(Some(self.ctrl), TIMER_JUMP);
+            }
+            return;
+        }
+        let (title, length, phase, sent, key_at_send) = (j.title.clone(), j.length, j.phase, j.sent_at, j.key_at_send.clone());
+        let Some(e) = self.current_entry() else { return };
+        let (state, key, can_prev) = (e.z.state, e.z.track_key(), e.z.can_prev || self.demo.is_some());
+        match phase {
+            JumpPhase::Pausing => {
+                if state != PlayState::Playing || sent.elapsed() > Duration::from_millis(1500) {
+                    self.jump_send_prev();
+                }
+            }
+            JumpPhase::Stepping => {
+                if key != key_at_send {
+                    // Titel gewechselt
+                    if let Some(j) = self.jump.as_mut() {
+                        j.steps += 1;
+                        j.misses = 0;
+                    }
+                    if self.is_target(&title, length) {
+                        self.jump_finish(true);
+                    } else if self.jump.as_ref().is_some_and(|j| j.steps >= JUMP_MAX_STEPS) || !can_prev {
+                        self.jump_finish(false);
+                    } else {
+                        self.jump_send_prev();
+                    }
+                } else if sent.elapsed() > Duration::from_millis(2000) {
+                    // Kein Wechsel: erster Druck hat nur an den Titelanfang gesprungen – noch einmal
+                    let misses = self.jump.as_mut().map(|j| {
+                        j.misses += 1;
+                        j.misses
+                    });
+                    if misses.unwrap_or(9) >= 2 || !can_prev {
+                        self.jump_finish(false);
+                    } else {
+                        self.jump_send_prev();
+                    }
+                }
+            }
+        }
     }
 
     /// Neue Bewertung des laufenden Titels auch im Verlauf zeigen (Abgleich über Titel und Länge)
@@ -2133,6 +2302,9 @@ impl App {
             if let Some(k) = self.dr_star_hit(i, lp) {
                 self.dr.star_hover = None;
                 self.rate_history(hidx, k);
+            } else if let Some(it) = self.history.as_ref().and_then(|h| h.get(hidx)).cloned() {
+                self.close_drawer();
+                self.start_jump(&it.title, it.length);
             }
             return;
         }
@@ -2506,6 +2678,7 @@ unsafe extern "system" fn ctrl_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             TIMER_MARQUEE => with_app(|a| a.marquee_step()).is_some(),
             TIMER_FADE => with_app(|a| a.fade_step()).is_some(),
             TIMER_DR_MARQUEE => with_app(|a| a.dr_marquee_step()).is_some(),
+            TIMER_JUMP => with_app(|a| a.jump_step()).is_some(),
             _ => false,
         },
         WM_DISPLAYCHANGE | WM_SETTINGCHANGE | WM_DPICHANGED => {
@@ -2710,6 +2883,7 @@ pub fn run() {
             history_err: None,
             history_busy: HashSet::new(),
             hist_rows_shown: 0,
+            jump: None,
             rating_view: RatingView::Hidden,
             rating_read: None,
             rating_busy: false,

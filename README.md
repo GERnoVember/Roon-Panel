@@ -76,6 +76,9 @@ desktop app itself uses (TCP port 9332 on the Core):
 - The queue list also shows the **last 20 played tracks** from Roon's play history (also from other
   zones or from before the panel was started) with their stars, so tracks can be rated afterwards.
   Before changing such a track, the panel checks its title and length against the library.
+- A click on a played track jumps back to it: the panel pauses, presses "previous" step by step
+  until that track plays (checking after every step, at most 20 steps) and resumes. This only works
+  while the track is still in the zone's current queue; otherwise a short notice appears.
 - **The panel never adds anything to your library.** Tracks that are not in the library show
   "nicht in Bibliothek" (not in library) instead of stars, and nothing is changed.
 - Before changing anything, the panel checks that the track playing in the Core is the one it shows

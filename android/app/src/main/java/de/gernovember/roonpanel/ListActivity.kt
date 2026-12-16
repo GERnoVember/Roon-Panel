@@ -203,6 +203,12 @@ class ListActivity : Activity() {
             ellipsize = android.text.TextUtils.TruncateAt.END
         }
         r.addView(t, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        // Tipp auf den Titel: in der Wiedergabeliste dorthin zurückspringen
+        r.background = getDrawable(R.drawable.row_bg)
+        r.setOnClickListener {
+            RoonService.instance?.jumpTo(h.title, h.length)
+            finish()
+        }
         if (h.rating < 0) {
             r.addView(TextView(this).apply {
                 text = getString(if (h.rating == Store.RATING_NOT_IN_LIBRARY) R.string.not_in_library else R.string.rating_unavailable)

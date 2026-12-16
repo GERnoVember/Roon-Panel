@@ -76,6 +76,10 @@ class RoonService : Service(), Bridge {
         var running = false
             private set
 
+        /** Laufender Dienst (nur auf dem UI-Thread benutzen) */
+        var instance: RoonService? = null
+            private set
+
         fun intent(ctx: Context, action: String) = Intent(ctx, RoonService::class.java).setAction(action)
 
         /** Für Widget und Benachrichtigung: startet den Dienst bei Bedarf als Vordergrunddienst. */
@@ -112,6 +116,7 @@ class RoonService : Service(), Bridge {
         AppLog.init(this)
         AppLog.log("Dienst startet, Version ${packageManager.getPackageInfo(packageName, 0).versionName}")
         running = true
+        instance = this
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(
             NotificationChannel(CHANNEL, getString(R.string.channel_name), NotificationManager.IMPORTANCE_LOW).apply {
@@ -155,9 +160,9 @@ class RoonService : Service(), Bridge {
                 stopSelf()
                 return START_NOT_STICKY
             }
-            ACTION_PLAY_PAUSE -> playPause(null)
-            ACTION_PREV -> control(1)
-            ACTION_NEXT -> control(2)
+            ACTION_PLAY_PAUSE -> { cancelJump(); playPause(null) }
+            ACTION_PREV -> { cancelJump(); control(1) }
+            ACTION_NEXT -> { cancelJump(); control(2) }
             ACTION_VOL_UP -> volumeStep(1)
             ACTION_VOL_DOWN -> volumeStep(-1)
             ACTION_MUTE -> toggleMute()
@@ -168,6 +173,8 @@ class RoonService : Service(), Bridge {
 
     override fun onDestroy() {
         running = false
+        instance = null
+        jump = null
         Store.removeListener(listener)
         try {
             unregisterReceiver(screenOn)
@@ -232,6 +239,103 @@ class RoonService : Service(), Bridge {
         AppLog.log("Bewertung setzen: ${t.title} → $target")
         Native.setRating(z.id, key, t.title, t.length ?: Double.NaN, target)
         Store.changed()
+    }
+
+    // ------------------------------------------------------------------ Zurückspringen
+
+    /** Schritt für Schritt „Zurück“, bis der gewünschte (gespielte) Titel läuft */
+    private class Jump(
+        val zone: String,
+        val title: String,
+        val length: Double?,
+        val wasPlaying: Boolean,
+        var stepping: Boolean = false,
+        var steps: Int = 0,
+        var misses: Int = 0,
+        var keyAtSend: String? = null,
+        var sentAt: Long = SystemClock.elapsedRealtime(),
+    )
+
+    private var jump: Jump? = null
+    private val jumpTick = object : Runnable {
+        override fun run() {
+            if (jump == null) return
+            jumpStep()
+            if (jump != null) main.postDelayed(this, 150)
+        }
+    }
+
+    private fun isTarget(title: String, length: Double?): Boolean {
+        val t = zone()?.track ?: return false
+        val lenOk = t.length == null || length == null || kotlin.math.abs(t.length - length) <= 1.5
+        return lenOk && t.title.trim().equals(title.trim(), ignoreCase = true)
+    }
+
+    fun jumpTo(title: String, length: Double?) {
+        val z = zone() ?: return
+        if (isTarget(title, length)) return
+        if (!z.canPrev) {
+            android.widget.Toast.makeText(this, getString(R.string.jump_impossible), android.widget.Toast.LENGTH_LONG).show()
+            return
+        }
+        AppLog.log("Zurückspringen zu „$title“ (läuft: ${z.playing})")
+        jump = Jump(z.id, title, length, z.playing)
+        if (z.playing) Native.control(z.id, 0)
+        main.removeCallbacks(jumpTick)
+        main.postDelayed(jumpTick, 150)
+    }
+
+    private fun cancelJump() {
+        if (jump != null) AppLog.log("Zurückspringen abgebrochen (Bedienung)")
+        jump = null
+        main.removeCallbacks(jumpTick)
+    }
+
+    private fun jumpSendPrev(j: Jump) {
+        j.keyAtSend = zone()?.key
+        j.sentAt = SystemClock.elapsedRealtime()
+        j.stepping = true
+        Native.control(j.zone, 1)
+    }
+
+    private fun jumpFinish(ok: Boolean) {
+        val j = jump ?: return
+        jump = null
+        main.removeCallbacks(jumpTick)
+        val z = zone()
+        if (z != null && z.id == j.zone && z.playing != j.wasPlaying) Native.control(z.id, 0)
+        AppLog.log("Zurückspringen zu „${j.title}“: ${if (ok) "erreicht" else "abgebrochen"} nach ${j.steps} Schritten")
+        if (!ok) {
+            android.widget.Toast.makeText(this, getString(R.string.jump_not_found, j.title), android.widget.Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun jumpStep() {
+        val j = jump ?: return
+        val z = zone()
+        if (z == null || z.id != j.zone) {
+            jump = null
+            return
+        }
+        val elapsed = SystemClock.elapsedRealtime() - j.sentAt
+        if (!j.stepping) {
+            // Erst pausieren, damit die Titel dazwischen nicht anspielen
+            if (!z.playing || elapsed > 1500) jumpSendPrev(j)
+            return
+        }
+        if (z.key != j.keyAtSend) {
+            j.steps++
+            j.misses = 0
+            when {
+                isTarget(j.title, j.length) -> jumpFinish(true)
+                j.steps >= 20 || !z.canPrev -> jumpFinish(false)
+                else -> jumpSendPrev(j)
+            }
+        } else if (elapsed > 2000) {
+            // Kein Wechsel: erster Druck sprang nur an den Titelanfang – noch einmal
+            j.misses++
+            if (j.misses >= 2 || !z.canPrev) jumpFinish(false) else jumpSendPrev(j)
+        }
     }
 
     // ------------------------------------------------------------------ Anzeige

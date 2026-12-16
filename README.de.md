@@ -75,6 +75,10 @@ Protokoll**, das auch die Roon-App selbst verwendet (TCP-Port 9332 am Core):
 - Die Wiedergabeliste zeigt zusätzlich die **letzten 20 gespielten Titel** aus Roons Verlauf (auch aus
   anderen Zonen oder von vor dem Start des Panels) mit ihren Sternen. So lassen sich Titel
   nachträglich bewerten. Vor einer Änderung prüft das Panel Titel und Länge in der Bibliothek.
+- Ein Klick auf einen gespielten Titel springt dorthin zurück: Das Panel pausiert, drückt Schritt für
+  Schritt „Zurück“, bis dieser Titel läuft (Prüfung nach jedem Schritt, höchstens 20 Schritte), und
+  spielt weiter. Das klappt nur, solange der Titel noch in der aktuellen Wiedergabeliste der Zone ist;
+  sonst erscheint ein kurzer Hinweis.
 - **Das Panel fügt niemals etwas zur Bibliothek hinzu.** Titel außerhalb der Bibliothek zeigen
   „nicht in Bibliothek“ statt Sternen, und es wird nichts geändert.
 - Vor jeder Änderung prüft das Panel, ob der Titel, der im Core läuft, der angezeigte ist (Titel und,

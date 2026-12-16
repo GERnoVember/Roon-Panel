@@ -34,6 +34,8 @@
     <string name="star5_half">4,5 Sterne</string>
     <string name="history_loading">Gespielte Titel werden geladen …</string>
     <string name="history_unavailable">Gespielte Titel nicht verfügbar</string>
+    <string name="jump_impossible">Roon kann in dieser Wiedergabeliste nicht zurück.</string>
+    <string name="jump_not_found">„%1$s“ ist nicht mehr in der aktuellen Wiedergabeliste dieser Zone.</string>
     <string name="zone_header">WIEDERGABEGERÄT</string>
     <string name="zone_auto">Automatisch</string>
     <string name="zone_auto_detail">spielende Zone</string>
