@@ -714,11 +714,14 @@ impl App {
         }
         match self.cfg.mode {
             Mode::Toast => self.toast_until.is_some_and(|t| Instant::now() < t),
+            // Angepinnt: immer sichtbar, auch ohne laufenden Titel („Keine Wiedergabe“).
+            // Ausnahmen: per Tastenkürzel/Tray-Linksklick ausgeblendet oder „Bei Pause ausblenden“.
             Mode::Persistent => {
-                let Some(e) = self.current_entry() else { return false };
-                e.z.track.is_some()
-                    && !self.hidden
-                    && !(self.cfg.hide_when_paused && e.z.state != PlayState::Playing)
+                if self.hidden {
+                    return false;
+                }
+                let playing = self.current_entry().is_some_and(|e| e.z.state == PlayState::Playing);
+                !(self.cfg.hide_when_paused && !playing)
             }
         }
     }
@@ -909,6 +912,16 @@ impl App {
         let target = if self.want_visible() { 1.0 } else { 0.0 };
         if self.anim.to == target {
             return;
+        }
+        if self.cfg.mode == Mode::Persistent {
+            let state = self.current_entry().map(|e| format!("{:?}, Titel: {}", e.z.state, e.z.track.is_some()));
+            log(&format!(
+                "Angepinnt: {} (ausgeblendet: {}, bei Pause ausblenden: {}, Zone: {})",
+                if target > 0.0 { "einblenden" } else { "ausblenden" },
+                self.hidden,
+                self.cfg.hide_when_paused,
+                state.as_deref().unwrap_or("keine")
+            ));
         }
         if target > 0.0 && self.anim.value <= 0.0 {
             self.anim.value = 0.0;
@@ -1317,6 +1330,21 @@ impl App {
             self.redraw();
             self.update_visibility();
         }
+    }
+
+    /// Nach einem Wechsel des Monitors oder der Bildschirm-Anordnung: neu platzieren,
+    /// wieder ganz nach oben holen und Sichtbarkeit neu prüfen.
+    fn after_move(&mut self) {
+        log(&format!("Monitor/Anordnung geändert, Ziel: {}", self.cfg.monitor.as_deref().unwrap_or("Hauptmonitor")));
+        self.grace();
+        if self.anim.value > 0.0 {
+            self.redraw();
+            unsafe {
+                let _ = ShowWindow(self.overlay, SW_SHOWNOACTIVATE);
+            }
+            self.bring_to_top();
+        }
+        self.update_visibility();
     }
 
     /// Nach dem Verlassen noch kurz stehen lassen, damit es nicht abrupt verschwindet
@@ -1909,10 +1937,7 @@ impl App {
             PanelCmd::Monitor(m) => {
                 self.cfg.monitor = m;
                 self.save_cfg();
-                self.grace();
-                if self.anim.value > 0.0 {
-                    self.redraw();
-                }
+                self.after_move();
             }
             PanelCmd::Play(zone, id) => {
                 let _ = self.req_tx.send(Req::PlayFromHere(zone, id));
@@ -2055,7 +2080,10 @@ impl App {
                 self.toast_until = Some(Instant::now() + Duration::from_secs(self.cfg.toast_seconds as u64));
             }
             Cmd::Corner(c) => self.cfg.corner = c,
-            Cmd::Monitor(m) => self.cfg.monitor = m,
+            Cmd::Monitor(m) => {
+                self.cfg.monitor = m;
+                self.after_move();
+            }
             Cmd::Zone(z) => {
                 self.cfg.zone = z;
                 self.shown_key = None;
@@ -2257,8 +2285,12 @@ unsafe extern "system" fn ctrl_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 flush_menu_themes(); // z. B. Wechsel hell/dunkel
             }
             with_app(|a| {
-                if a.anim.value > 0.0 {
-                    a.redraw();
+                if msg == WM_SETTINGCHANGE {
+                    if a.anim.value > 0.0 {
+                        a.redraw();
+                    }
+                } else {
+                    a.after_move();
                 }
             });
             false
