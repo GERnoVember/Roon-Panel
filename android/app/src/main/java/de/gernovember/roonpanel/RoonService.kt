@@ -127,8 +127,8 @@ class RoonService : Service(), Bridge {
                 override fun onSkipToNext() = control(2)
                 override fun onSkipToPrevious() = control(1)
                 override fun onSetRating(rating: Rating) {
-                    val stars = if (rating.isRated) rating.starRating.toInt() else 0
-                    rate(stars, toggle = false)
+                    val halves = if (rating.isRated) Math.round(rating.starRating * 2f) else 0
+                    rate(halves, toggle = false)
                 }
             })
             setSessionActivity(PanelWidget.openRoonIntent(this@RoonService))
@@ -226,7 +226,7 @@ class RoonService : Service(), Bridge {
         val cur = Store.ratings[key] ?: return // noch nicht geladen
         if (cur < 0) return // nicht in der Bibliothek oder Fehler: nie etwas zur Bibliothek hinzufügen
         if (key in Store.ratingPending) return
-        val target = if (toggle && cur == stars) 0 else stars.coerceIn(0, 5)
+        val target = if (toggle && cur == stars) 0 else stars.coerceIn(0, 10)
         if (target == cur) return
         Store.ratingPending.add(key)
         AppLog.log("Bewertung setzen: ${t.title} → $target")
@@ -302,7 +302,7 @@ class RoonService : Service(), Bridge {
                 if (r != null && r >= 0) {
                     m.putRating(
                         MediaMetadata.METADATA_KEY_USER_RATING,
-                        if (r == 0) Rating.newUnratedRating(Rating.RATING_5_STARS) else Rating.newStarRating(Rating.RATING_5_STARS, r.toFloat()),
+                        if (r == 0) Rating.newUnratedRating(Rating.RATING_5_STARS) else Rating.newStarRating(Rating.RATING_5_STARS, r / 2f),
                     )
                 }
             }
@@ -443,10 +443,47 @@ class RoonService : Service(), Bridge {
         Store.changed()
     }.let { }
 
+    override fun onHistory(json: String?, error: String?) = main.post {
+        if (json != null) {
+            Store.history = runCatching { Store.parseHistory(json) }.getOrElse {
+                Store.historyError = "Verlauf nicht lesbar"
+                emptyList()
+            }
+            Store.historyError = null
+        } else {
+            Store.history = emptyList()
+            Store.historyError = error ?: "Fehler"
+            AppLog.log("Verlauf: $error")
+        }
+        Store.changed()
+    }.let { }
+
+    override fun onHistoryRating(libraryId: Long, stars: Int, error: String?) = main.post {
+        Store.historyBusy.remove(libraryId)
+        if (error != null) AppLog.log("Verlauf, Bewertung: $error")
+        Store.history = Store.history?.map { if (it.libraryId == libraryId) it.copy(rating = stars) else it }
+        // Läuft derselbe Titel gerade, Sterne im Widget neu lesen
+        val z = zone()
+        val t = z?.track
+        val h = Store.history?.firstOrNull { it.libraryId == libraryId }
+        if (z?.key != null && t != null && h != null && h.title.equals(t.title, ignoreCase = true) && z.key !in Store.ratingPending) {
+            Store.ratings.remove(z.key)
+        }
+        Store.changed()
+    }.let { }
+
     override fun onRating(key: String, stars: Int, error: String?) = main.post {
         Store.ratingPending.remove(key)
         if (error == null) {
             Store.ratings[key] = stars
+            // Gleichen Titel im Verlauf mitziehen (Abgleich über Titel und Länge)
+            val t = Store.zones.values.firstOrNull { it.key == key }?.track
+            if (t != null && stars >= 0) {
+                Store.history = Store.history?.map {
+                    val sameLen = it.length == null || t.length == null || kotlin.math.abs(it.length - t.length) <= 1.5
+                    if (it.rating >= 0 && sameLen && it.title.equals(t.title, ignoreCase = true)) it.copy(rating = stars) else it
+                }
+            }
         } else {
             AppLog.log("Bewertung: $error")
             // Bei Fehler bleibt die bisherige Anzeige; fehlt sie, zeigt das Widget keine Sterne

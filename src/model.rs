@@ -122,8 +122,12 @@ pub enum Req {
     Mute(Vec<String>, bool),
     /// Bewertung des laufenden Titels lesen (internes Protokoll)
     ReadRating { zone: String, key: String, expect: crate::internal::Expect },
-    /// Bewertung setzen (Some) oder entfernen (None)
+    /// Bewertung setzen (Some, halbe Sterne 1..=10) oder entfernen (None)
     SetRating { zone: String, key: String, expect: crate::internal::Expect, stars: Option<u8> },
+    /// Die letzten gespielten Titel aus Roons Verlauf lesen (mit Bewertung)
+    History(usize),
+    /// Bewertung eines Titels aus dem Verlauf setzen (halbe Sterne 1..=10, None = entfernen)
+    SetHistoryRating { library_id: i64, expect: crate::internal::Expect, stars: Option<u8> },
     /// Wiedergabeliste einer Zone abrufen
     Queue(String),
     /// Zone, Queue-Eintrag
@@ -151,4 +155,8 @@ pub enum Msg {
     Queue(String, Result<Vec<QueueEntry>, String>),
     /// Bewertung für den Titel mit diesem Schlüssel
     Rating(String, Result<crate::internal::RatingState, String>),
+    /// Gespielte Titel (neueste zuerst)
+    History(Result<Vec<crate::internal::HistoryItem>, String>),
+    /// Bewertung eines Verlaufs-Titels (Bibliotheks-ID)
+    HistoryRating(i64, Result<crate::internal::RatingState, String>),
 }

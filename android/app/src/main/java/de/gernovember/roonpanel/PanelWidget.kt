@@ -19,6 +19,8 @@ class PanelWidget : AppWidgetProvider() {
 
     companion object {
         private val STARS = intArrayOf(R.id.star1, R.id.star2, R.id.star3, R.id.star4, R.id.star5)
+        private val STARS_L = intArrayOf(R.id.star1_l, R.id.star2_l, R.id.star3_l, R.id.star4_l, R.id.star5_l)
+        private val STARS_R = intArrayOf(R.id.star1_r, R.id.star2_r, R.id.star3_r, R.id.star4_r, R.id.star5_r)
         private var widgetCover: Pair<String, Bitmap>? = null
 
         private fun ids(ctx: Context): IntArray =
@@ -149,9 +151,16 @@ class PanelWidget : AppWidgetProvider() {
                     val n = r ?: 0
                     // Während des Ladens/Schreibens blass
                     v.setFloat(R.id.stars, "setAlpha", if (r == null || pending) 0.35f else 1f)
+                    // n in halben Sternen: linke Hälfte eines Sterns = halber Stern
                     for (i in 0 until 5) {
-                        v.setImageViewResource(STARS[i], if (i < n) R.drawable.ic_star_on else R.drawable.ic_star_off)
-                        v.setOnClickPendingIntent(STARS[i], RoonService.pending(ctx, RoonService.ACTION_RATE, 400 + i, i + 1))
+                        val img = when {
+                            n >= 2 * (i + 1) -> R.drawable.ic_star_on
+                            n == 2 * i + 1 -> R.drawable.ic_star_half
+                            else -> R.drawable.ic_star_off
+                        }
+                        v.setImageViewResource(STARS[i], img)
+                        v.setOnClickPendingIntent(STARS_L[i], RoonService.pending(ctx, RoonService.ACTION_RATE, 400 + 2 * i, 2 * i + 1))
+                        v.setOnClickPendingIntent(STARS_R[i], RoonService.pending(ctx, RoonService.ACTION_RATE, 401 + 2 * i, 2 * i + 2))
                     }
                 }
             }

@@ -56,6 +56,18 @@ data class Zone(
 
 data class QueueEntry(val id: Long, val title: String, val artist: String, val length: Double?)
 
+/** Gespielter Titel; rating: -2 unbekannt, -1 nicht in Bibliothek, 0 keine, 1..10 halbe Sterne */
+data class HistoryEntry(
+    val id: String,
+    val playedAt: Long,
+    val title: String,
+    val artist: String,
+    val album: String,
+    val length: Double?,
+    val libraryId: Long?,
+    val rating: Int,
+)
+
 /** Gemeinsamer Zustand für Dienst, Widget und Listen. Nur auf dem UI-Thread benutzen. */
 object Store {
     const val RATING_NOT_IN_LIBRARY = -1
@@ -67,7 +79,7 @@ object Store {
     var needsAuth: String? = null
     var connected = false
     val covers = LruCache<String, Bitmap>(6)
-    /** Track-Key → -2 (Fehler), -1 (nicht in Bibliothek), 0 (keine), 1..5. Fehlt der Eintrag: wird geladen. */
+    /** Track-Key → -2 (Fehler), -1 (nicht in Bibliothek), 0 (keine), 1..10 (halbe Sterne). Fehlt der Eintrag: wird geladen. */
     val ratings = HashMap<String, Int>()
     val ratingPending = HashSet<String>()
     val coverPending = HashSet<String>()
@@ -77,6 +89,11 @@ object Store {
     var queueZone: String? = null
     var queue: List<QueueEntry>? = null
     var queueError: String? = null
+
+    /** Gespielte Titel, neueste zuerst; null = wird geladen */
+    var history: List<HistoryEntry>? = null
+    var historyError: String? = null
+    val historyBusy = HashSet<Long>()
 
     private val listeners = LinkedHashSet<() -> Unit>()
 
@@ -151,6 +168,23 @@ object Store {
         return (0 until a.length()).map { i ->
             val o = a.getJSONObject(i)
             QueueEntry(o.getLong("id"), o.optString("title"), o.optString("artist"), o.optDoubleOrNull("length"))
+        }
+    }
+
+    fun parseHistory(json: String): List<HistoryEntry> {
+        val a = JSONArray(json)
+        return (0 until a.length()).map { i ->
+            val o = a.getJSONObject(i)
+            HistoryEntry(
+                id = o.optString("id"),
+                playedAt = o.optLong("played_at"),
+                title = o.optString("title"),
+                artist = o.optString("artist"),
+                album = o.optString("album"),
+                length = o.optDoubleOrNull("length"),
+                libraryId = if (o.isNull("library_id")) null else o.optLong("library_id"),
+                rating = o.optInt("rating", -2),
+            )
         }
     }
 

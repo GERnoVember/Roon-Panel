@@ -5,7 +5,7 @@
 Ein kleines „Wird gespielt“-Panel für [Roon](https://roon.app) unter Windows 11, dazu ein Widget für
 den Android-Startbildschirm ([unten](#android-widget)). Es zeigt Cover,
 Titel, Interpret, Album und Fortschritt und bietet Wiedergabesteuerung, Lautstärke, Wiedergabeliste,
-Zonenwahl und eine **Sterne-Bewertung (1–5) pro Titel**. Das Panel sitzt an einer wählbaren
+Zonenwahl und eine **Sterne-Bewertung pro Titel** (auch halbe Sterne). Das Panel sitzt an einer wählbaren
 Bildschirmposition und bleibt entweder stehen oder erscheint nur, wenn ein neuer Titel beginnt.
 
 - Eine einzelne EXE (ca. 2 MB), ohne Installation und ohne Runtime
@@ -53,7 +53,7 @@ die Prüfsummen.
 | Lautstärke | Regler ziehen oder klicken, Lautsprecher schaltet stumm, Mausrad über dem Panel ändert die Lautstärke. Geräte ohne festen Wert zeigen −/+. Gruppierte Zonen werden anteilig mitgeregelt. |
 | Sterne unter dem Cover | Bewertung des Titels, siehe [Sterne-Bewertung](#sterne-bewertung) |
 | Linker Rand | **Pinnnadel** (oben): senkrecht = dauerhaft anzeigen, schräg = automatisch ausblenden. **Monitor** (unten): Bildschirm wählen |
-| Rechter Rand | **Wiedergabeliste** (oben): nächste Titel, Klick spielt ab dort. **Ausgabegerät** (unten): Zone wählen, deren Infos das Panel zeigt |
+| Rechter Rand | **Wiedergabeliste** (oben): die letzten 20 gespielten Titel mit ihren Sternen (nachträglich bewertbar), darunter die nächsten Titel – Klick spielt ab dort. **Ausgabegerät** (unten): Zone wählen, deren Infos das Panel zeigt |
 
 Die Buttons links und rechts erscheinen erst, wenn die Maus an den jeweiligen Rand kommt. Die Karte
 wächst dann auf dieser Seite, am Bildschirmrand rückt sie dafür etwas nach innen. Eine hauchdünne
@@ -67,10 +67,14 @@ Roon kennt keine Sterne pro Titel (nur Herz und Sperren), und die offizielle
 Erweiterungs-API kann Tags weder lesen noch setzen. Das Panel nutzt deshalb **Roons internes
 Protokoll**, das auch die Roon-App selbst verwendet (TCP-Port 9332 am Core):
 
-- *k* Sterne werden als Roon-Tag **„Rating: k“** (1–5) gespeichert. In Roon lässt sich danach
-  filtern und mit Focus suchen.
-- Ein Klick auf Stern *k* setzt diese Bewertung und entfernt andere „Rating:“-Tags des Titels. Ein
-  Klick auf die aktuelle Bewertung entfernt sie. Fehlende Tags werden beim ersten Gebrauch angelegt.
+- Bewertungen werden als Roon-Tags **„Rating: 0.5“**, **„Rating: 1“**, **„Rating: 1.5“** … **„Rating: 5“**
+  gespeichert. In Roon lässt sich danach filtern und mit Focus suchen.
+- Ein Klick auf die linke Hälfte eines Sterns setzt einen halben, auf die rechte Hälfte einen ganzen
+  Stern. Andere „Rating:“-Tags des Titels werden entfernt; ein Klick auf die aktuelle Bewertung
+  entfernt sie. Fehlende Tags werden beim ersten Gebrauch angelegt.
+- Die Wiedergabeliste zeigt zusätzlich die **letzten 20 gespielten Titel** aus Roons Verlauf (auch aus
+  anderen Zonen oder von vor dem Start des Panels) mit ihren Sternen. So lassen sich Titel
+  nachträglich bewerten. Vor einer Änderung prüft das Panel Titel und Länge in der Bibliothek.
 - **Das Panel fügt niemals etwas zur Bibliothek hinzu.** Titel außerhalb der Bibliothek zeigen
   „nicht in Bibliothek“ statt Sternen, und es wird nichts geändert.
 - Vor jeder Änderung prüft das Panel, ob der Titel, der im Core läuft, der angezeigte ist (Titel und,
@@ -94,8 +98,9 @@ Vulkandr (beide MIT), siehe [Danksagung](#danksagung).
 `RoonPanel.apk` (Android 12 oder neuer, 64-Bit-ARM) bringt ein 4×2-Widget für den Startbildschirm
 mit denselben Funktionen wie das Windows-Panel, außer den Windows-eigenen (Anpinnen, Monitor): Cover,
 Titel, Interpret, Album, Fortschritt, Zurück/Play/Pause/Vor, Lautstärke −/+ (Tipp auf den Wert schaltet
-stumm), Wiedergabeliste (Tipp auf einen Titel spielt ab dort), Zonenwahl und die
-**Sterne-Bewertung** – mit derselben Regel: Titel außerhalb der Bibliothek werden nie verändert oder
+stumm), Wiedergabeliste mit den letzten 20 gespielten Titeln (nachträglich bewerten; Tipp auf einen
+kommenden Titel spielt ab dort), Zonenwahl und die **Sterne-Bewertung** mit halben Sternen (linke
+Hälfte eines Sterns) – mit derselben Regel: Titel außerhalb der Bibliothek werden nie verändert oder
 hinzugefügt.
 
 1. APK installieren (einmalig „Unbekannte Apps installieren“ für Browser oder Dateimanager erlauben).

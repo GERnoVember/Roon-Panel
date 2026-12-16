@@ -7,7 +7,7 @@
 use jni::objects::{GlobalRef, JClass, JObject, JObjectArray, JString, JValue};
 use jni::sys::{jboolean, jdouble, jint, jlong};
 use jni::{JNIEnv, JavaVM};
-use roon_nowplaying::internal::{Expect, RatingState};
+use roon_nowplaying::internal::{Expect, HistoryItem, RatingState};
 use roon_nowplaying::model::{Ctl, Msg, PlayState, QueueEntry, Req, VolKind, ZoneInfo};
 use roon_nowplaying::roon::{self, Extension};
 use serde_json::json;
@@ -110,6 +110,30 @@ fn queue_json(q: &[QueueEntry]) -> String {
     .to_string()
 }
 
+fn rating_int(r: &Option<RatingState>) -> i32 {
+    match r {
+        Some(RatingState::NotInLibrary) => -1,
+        Some(RatingState::Rated(s)) => s.map(|v| v as i32).unwrap_or(0),
+        None => -2,
+    }
+}
+
+fn history_json(items: &[HistoryItem]) -> String {
+    serde_json::Value::Array(
+        items
+            .iter()
+            .map(|h| {
+                json!({
+                    "id": h.id, "played_at": h.played_at, "title": h.title, "artist": h.artist,
+                    "album": h.album, "length": h.length, "library_id": h.library_id,
+                    "rating": rating_int(&h.rating),
+                })
+            })
+            .collect(),
+    )
+    .to_string()
+}
+
 fn dispatch(m: Msg) {
     match m {
         Msg::Status(s) => cb_str("onStatus", s),
@@ -163,12 +187,33 @@ fn dispatch(m: Msg) {
             )?;
             Ok(())
         }),
+        Msg::History(res) => call(move |env, obj| {
+            let (j, e) = match &res {
+                Ok(items) => (jstr(env, &history_json(items))?, JObject::null()),
+                Err(e) => (JObject::null(), jstr(env, e)?),
+            };
+            env.call_method(obj, "onHistory", "(Ljava/lang/String;Ljava/lang/String;)V", &[JValue::Object(&j), JValue::Object(&e)])?;
+            Ok(())
+        }),
+        Msg::HistoryRating(lib_id, res) => call(move |env, obj| {
+            let (stars, e) = match &res {
+                Ok(r) => (rating_int(&Some(*r)), JObject::null()),
+                Err(e) => (-2, jstr(env, e)?),
+            };
+            env.call_method(
+                obj,
+                "onHistoryRating",
+                "(JILjava/lang/String;)V",
+                &[JValue::Long(lib_id), JValue::Int(stars), JValue::Object(&e)],
+            )?;
+            Ok(())
+        }),
         Msg::Rating(key, res) => call(move |env, obj| {
             let k = jstr(env, &key)?;
             let (stars, e) = match &res {
                 Ok(RatingState::NotInLibrary) => (-1, JObject::null()),
                 Ok(RatingState::Rated(s)) => (s.map(|v| v as i32).unwrap_or(0), JObject::null()),
-                Err(e) => (0, jstr(env, e)?),
+                Err(e) => (-2, jstr(env, e)?),
             };
             env.call_method(
                 obj,
@@ -312,7 +357,7 @@ pub extern "system" fn Java_de_gernovember_roonpanel_Native_readRating<'l>(
     send(Req::ReadRating { zone, key, expect: Expect { title, length: length(len) } });
 }
 
-/// stars: 0 = Bewertung entfernen, 1..5
+/// stars: 0 = Bewertung entfernen, 1..10 = halbe Sterne
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_de_gernovember_roonpanel_Native_setRating<'l>(
     mut env: JNIEnv<'l>,
@@ -326,8 +371,28 @@ pub extern "system" fn Java_de_gernovember_roonpanel_Native_setRating<'l>(
     let zone = get(&mut env, &zone);
     let key = get(&mut env, &key);
     let title = get(&mut env, &title);
-    let stars = if (1..=5).contains(&stars) { Some(stars as u8) } else { None };
+    let stars = if (1..=10).contains(&stars) { Some(stars as u8) } else { None };
     send(Req::SetRating { zone, key, expect: Expect { title, length: length(len) }, stars });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_de_gernovember_roonpanel_Native_history<'l>(_env: JNIEnv<'l>, _c: JClass<'l>, limit: jint) {
+    send(Req::History(limit.max(0) as usize));
+}
+
+/// stars: 0 = Bewertung entfernen, 1..10 = halbe Sterne
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_de_gernovember_roonpanel_Native_setHistoryRating<'l>(
+    mut env: JNIEnv<'l>,
+    _c: JClass<'l>,
+    library_id: jlong,
+    title: JString<'l>,
+    len: jdouble,
+    stars: jint,
+) {
+    let title = get(&mut env, &title);
+    let stars = if (1..=10).contains(&stars) { Some(stars as u8) } else { None };
+    send(Req::SetHistoryRating { library_id, expect: Expect { title, length: length(len) }, stars });
 }
 
 #[unsafe(no_mangle)]

@@ -145,27 +145,35 @@ async fn run(notify: Notify, mut req_rx: UnboundedReceiver<Req>, state_path: Pat
         let core_addr = core_addr.clone();
         tokio::spawn(async move {
             while let Some(req) = req_rx.recv().await {
-                if matches!(req, Req::ReadRating { .. } | Req::SetRating { .. }) {
+                if matches!(req, Req::ReadRating { .. } | Req::SetRating { .. } | Req::History(_) | Req::SetHistoryRating { .. }) {
                     let addr = core_addr.lock().ok().and_then(|g| g.clone());
                     let notify = notify.clone();
                     tokio::task::spawn_blocking(move || {
                         let log = |m: &str| crate::log::log(m);
-                        let (key, res) = match (req, addr) {
-                            (Req::ReadRating { key, .. } | Req::SetRating { key, .. }, None) => {
-                                (key, Err("Roon Core noch nicht gefunden".to_string()))
-                            }
+                        let no_core = || Err::<crate::internal::RatingState, String>("Roon Core noch nicht gefunden".to_string());
+                        let msg = match (req, addr) {
+                            (Req::History(n), Some((host, id))) => Msg::History(crate::internal::read_history(&host, &id, n, log)),
+                            (Req::History(_), None) => Msg::History(Err("Roon Core noch nicht gefunden".to_string())),
+                            (Req::SetHistoryRating { library_id, expect, stars }, Some((host, id))) => Msg::HistoryRating(
+                                library_id,
+                                crate::internal::set_rating_by_library_id(&host, &id, library_id, &expect, stars, log),
+                            ),
+                            (Req::SetHistoryRating { library_id, .. }, None) => Msg::HistoryRating(library_id, no_core()),
+                            (Req::ReadRating { key, .. } | Req::SetRating { key, .. }, None) => Msg::Rating(key, no_core()),
                             (Req::ReadRating { zone, key, expect }, Some((host, id))) => {
-                                (key, crate::internal::read_rating(&host, &id, &zone, &expect, log))
+                                Msg::Rating(key, crate::internal::read_rating(&host, &id, &zone, &expect, log))
                             }
                             (Req::SetRating { zone, key, expect, stars }, Some((host, id))) => {
-                                (key, crate::internal::set_rating(&host, &id, &zone, &expect, stars, log))
+                                Msg::Rating(key, crate::internal::set_rating(&host, &id, &zone, &expect, stars, log))
                             }
                             _ => return,
                         };
-                        if let Err(e) = &res {
-                            crate::log::log(&format!("intern: Bewertung: {e}"));
+                        match &msg {
+                            Msg::Rating(_, Err(e)) | Msg::HistoryRating(_, Err(e)) => crate::log::log(&format!("intern: Bewertung: {e}")),
+                            Msg::History(Err(e)) => crate::log::log(&format!("intern: Verlauf: {e}")),
+                            _ => {}
                         }
-                        notify(Msg::Rating(key, res));
+                        notify(msg);
                     });
                     continue;
                 }
@@ -254,7 +262,14 @@ async fn run(notify: Notify, mut req_rx: UnboundedReceiver<Req>, state_path: Pat
                                 }
                             }
                         }
-                        Req::Control(..) | Req::Volume(..) | Req::VolumeStep(..) | Req::Mute(..) | Req::ReadRating { .. } | Req::SetRating { .. } => {}
+                        Req::Control(..)
+                        | Req::Volume(..)
+                        | Req::VolumeStep(..)
+                        | Req::Mute(..)
+                        | Req::ReadRating { .. }
+                        | Req::SetRating { .. }
+                        | Req::History(_)
+                        | Req::SetHistoryRating { .. } => {}
                     }
                 });
             }

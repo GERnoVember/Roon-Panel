@@ -23,17 +23,17 @@ fn main() {
     ];
     // Aufklappliste über einem Panel
     let rows: Vec<ListRow> = [("Wheelchair – Justice", "7:31"), ("Ambulance Ride – Justice", "5:01"), ("Checked In – Justice", "3:57"), ("Checked Out (feat. Boys Noize) – Justice / Boys Noize", "4:38"), ("Getaway Driver – Justice", "3:24"), ("Pineapples – Justice", "5:02"), ("Speedboat Sunset – Justice", "3:50"), ("Eyes Down Hands Up (I) – Justice", "1:49"), ("Eyes Down Hands Up (II) – Justice", "2:02"), ("Eyes Down Hands Up (III) – Justice", "1:49"), ("Eyes Down Hands Up (IV) – Justice", "2:06"), ("Eyes Down Hands Up (V) – Justice", "2:53"), ("Pusher – Justice", "7:04"), ("Pilot Pete – Justice", "3:43")]
-        .iter().enumerate().map(|(i, (t, d))| ListRow { text: t.to_string(), detail: d.to_string(), marked: i == 0, enabled: true }).collect();
-    let lv = ListView { header: "WIEDERGABELISTE", header_detail: "14 Titel", rows: &rows, visible: 10, scroll: 0, hover: Some(2), opens_up: true, mark: Mark::Play, x0: card_bounds([0.0, 1.0]).0, x1: card_bounds([0.0, 1.0]).1 };
+        .iter().enumerate().map(|(i, (t, d))| ListRow { text: t.to_string(), detail: d.to_string(), marked: i == 0, enabled: true, rating: None, dim: false }).collect();
+    let lv = ListView { header: "WIEDERGABELISTE", header_detail: "14 Titel", rows: &rows, visible: 10, scroll: 0, hover: Some(2), star_hover: None, opens_up: true, mark: Mark::Play, x0: card_bounds([0.0, 1.0]).0, x1: card_bounds([0.0, 1.0]).1 };
     let list = r.render_list(&lv, 1.0);
     let panel = r.render(&View { title: "Wheelchair", artist: "Justice", album: "Grand Theft Auto VI: Original Score", cover: Some(("demo:3", &c1)), elapsed: Some(44.0), length: Some(451.0), paused: false, show_progress: true, hover: Hit::None, active: Hit::Queue, controls: None, pinned: false, rating: RatingView::Hidden, marquee: None, cols: [0.0, 1.0] }, 1.0);
     let zrows = vec![
-        ListRow { text: "Automatisch".into(), detail: "spielende Zone".into(), marked: false, enabled: true },
-        ListRow { text: "Wohnzimmer".into(), detail: "▶ Wheelchair".into(), marked: true, enabled: true },
-        ListRow { text: "Büro".into(), detail: "❚❚ Teardrop".into(), marked: false, enabled: true },
-        ListRow { text: "Küche".into(), detail: String::new(), marked: false, enabled: true },
+        ListRow { text: "Automatisch".into(), detail: "spielende Zone".into(), marked: false, enabled: true, rating: None, dim: false },
+        ListRow { text: "Wohnzimmer".into(), detail: "▶ Wheelchair".into(), marked: true, enabled: true, rating: None, dim: false },
+        ListRow { text: "Büro".into(), detail: "❚❚ Teardrop".into(), marked: false, enabled: true, rating: None, dim: false },
+        ListRow { text: "Küche".into(), detail: String::new(), marked: false, enabled: true, rating: None, dim: false },
     ];
-    let zv = ListView { header: "WIEDERGABEGERÄT", header_detail: "", rows: &zrows, visible: 4, scroll: 0, hover: Some(2), opens_up: true, mark: Mark::Check, x0: card_bounds([0.0, 1.0]).0, x1: card_bounds([0.0, 1.0]).1 };
+    let zv = ListView { header: "WIEDERGABEGERÄT", header_detail: "", rows: &zrows, visible: 4, scroll: 0, hover: Some(2), star_hover: None, opens_up: true, mark: Mark::Check, x0: card_bounds([0.0, 1.0]).0, x1: card_bounds([0.0, 1.0]).1 };
     let zl = r.render_list(&zv, 1.0);
     list.save_png("/tmp/list_q.png").unwrap();
     zl.save_png("/tmp/list_z.png").unwrap();

@@ -23,8 +23,14 @@ object Native {
     /** length: NaN = unbekannt */
     @JvmStatic external fun readRating(zone: String, key: String, title: String, length: Double)
 
-    /** stars: 0 = Bewertung entfernen, 1..5 */
+    /** stars: 0 = Bewertung entfernen, 1..10 = halbe Sterne */
     @JvmStatic external fun setRating(zone: String, key: String, title: String, length: Double, stars: Int)
+
+    /** Die letzten gespielten Titel aus Roons Verlauf (Antwort: Bridge.onHistory) */
+    @JvmStatic external fun history(limit: Int)
+
+    /** Bewertung eines gespielten Titels; stars: 0 = entfernen, 1..10 = halbe Sterne */
+    @JvmStatic external fun setHistoryRating(libraryId: Long, title: String, length: Double, stars: Int)
 
     @JvmStatic external fun queue(zone: String)
 
@@ -44,6 +50,10 @@ interface Bridge {
     /** argb null = Cover nicht geladen */
     fun onCover(key: String, width: Int, height: Int, argb: IntArray?)
     fun onQueue(zone: String, json: String?, error: String?)
-    /** stars: -1 = nicht in der Bibliothek, 0 = keine Bewertung, 1..5 */
+    /** stars: -1 = nicht in der Bibliothek, 0 = keine Bewertung, 1..10 = halbe Sterne */
     fun onRating(key: String, stars: Int, error: String?)
+    /** JSON-Liste der gespielten Titel (neueste zuerst) oder Fehler */
+    fun onHistory(json: String?, error: String?)
+    /** stars wie bei onRating, -2 = unbekannt */
+    fun onHistoryRating(libraryId: Long, stars: Int, error: String?)
 }

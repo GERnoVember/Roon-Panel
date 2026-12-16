@@ -1255,20 +1255,31 @@ pub fn write_test(host: &str, core_id: &str, zone_hex: &str, log: impl Fn(&str) 
 /// Tags heißen „Rating: 1“ … „Rating: 5“
 pub const RATING_PREFIX: &str = "Rating: ";
 
-pub fn rating_tag_name(stars: u8) -> String {
-    format!("{RATING_PREFIX}{stars}")
+/// Tag-Name zu einer Bewertung in halben Sternen (1 = „Rating: 0.5“ … 10 = „Rating: 5“)
+pub fn rating_tag_name(halves: u8) -> String {
+    if halves % 2 == 0 {
+        format!("{RATING_PREFIX}{}", halves / 2)
+    } else {
+        format!("{RATING_PREFIX}{}.5", halves / 2)
+    }
 }
 
+/// Bewertung aus einem Tag-Namen, in halben Sternen (1..=10). Liest auch „3,5“.
 pub fn parse_rating(tag_name: &str) -> Option<u8> {
-    let n: u8 = tag_name.trim().strip_prefix(RATING_PREFIX)?.trim().parse().ok()?;
-    (1..=5).contains(&n).then_some(n)
+    let v = tag_name.trim().strip_prefix(RATING_PREFIX)?.trim().replace(',', ".");
+    let f: f64 = v.parse().ok()?;
+    let h = (f * 2.0).round();
+    if (f * 2.0 - h).abs() > 1e-6 || !(1.0..=10.0).contains(&h) {
+        return None;
+    }
+    Some(h as u8)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RatingState {
     /// Titel liegt nicht in der Bibliothek – keine Bewertung möglich
     NotInLibrary,
-    /// Bewertung (None = keine)
+    /// Bewertung in halben Sternen 1..=10 (None = keine)
     Rated(Option<u8>),
 }
 
@@ -1418,16 +1429,20 @@ pub fn read_rating(host: &str, core_id: &str, zone_hex: &str, expect: &Expect, l
     Ok(RatingState::Rated(r))
 }
 
-/// Setzt (Some) oder entfernt (None) die Bewertung des laufenden Titels.
-/// Legt fehlende „Rating: k“-Tags an; fügt NIEMALS etwas zur Bibliothek hinzu.
+/// Setzt (Some) oder entfernt (None) die Bewertung des laufenden Titels (halbe Sterne).
+/// Legt fehlende „Rating: …“-Tags an; fügt NIEMALS etwas zur Bibliothek hinzu.
 pub fn set_rating(host: &str, core_id: &str, zone_hex: &str, expect: &Expect, stars: Option<u8>, log: impl Fn(&str) + Send + Clone + 'static) -> Result<RatingState, String> {
     let mut c = open_track(host, core_id, zone_hex, expect, log.clone())?;
     let Some(target) = c.target else {
         log("intern: nicht in der Bibliothek – Bewertung nicht gesetzt");
         return Ok(RatingState::NotInLibrary);
     };
-    let (library, profile) = (c.library, c.profile);
-    let before = c.s.track_tags(target)?;
+    apply_rating(&mut c.s, c.library, c.profile, target, &expect.title, stars, &log)
+}
+
+/// Tags des Bibliotheksobjekts so ändern, dass genau die gewünschte Bewertung übrig bleibt.
+fn apply_rating(s: &mut Session, library: u64, profile: u64, target: u64, title: &str, stars: Option<u8>, log: &impl Fn(&str)) -> Result<RatingState, String> {
+    let before = s.track_tags(target)?;
     let old: Vec<(u64, String)> = before.iter().filter(|(_, n)| parse_rating(n).is_some()).cloned().collect();
 
     let mut changed = false;
@@ -1435,33 +1450,271 @@ pub fn set_rating(host: &str, core_id: &str, zone_hex: &str, expect: &Expect, st
         let name = rating_tag_name(k);
         if !old.iter().any(|(_, n)| parse_rating(n) == Some(k)) {
             changed = true;
-            let tag = match c.s.all_tags(library, profile)?.into_iter().find(|(_, n)| *n == name) {
+            let tag = match s.all_tags(library, profile)?.into_iter().find(|(_, n)| *n == name) {
                 Some((oid, _)) => oid,
                 None => {
                     log(&format!("intern: lege Tag „{name}“ an"));
-                    c.s.create_tag(library, profile, &name)?
+                    s.create_tag(library, profile, &name)?
                 }
             };
-            c.s.edit_tag_tracks(library, tag, target, true)?;
+            s.edit_tag_tracks(library, tag, target, true)?;
         }
     }
     for (tag, n) in &old {
         if parse_rating(n) != stars {
             changed = true;
-            c.s.edit_tag_tracks(library, *tag, target, false)?;
+            s.edit_tag_tracks(library, *tag, target, false)?;
         }
     }
     if !changed {
         return Ok(RatingState::Rated(rating_of(&before)));
     }
     // Zurücklesen: das Feld „Tags“ zeigt nach der Änderung auf eine neue Liste
-    let list_before = val_ref(c.s.graph.objects.get(&target).and_then(|t| t.field("Tags")));
-    c.s.pump_until(Duration::from_secs(3), |s| {
+    let list_before = val_ref(s.graph.objects.get(&target).and_then(|t| t.field("Tags")));
+    s.pump_until(Duration::from_secs(3), |s| {
         val_ref(s.graph.objects.get(&target).and_then(|t| t.field("Tags"))) != list_before
     })?;
-    let after = rating_of(&c.s.track_tags(target)?);
-    log(&format!("intern: Bewertung „{}“: {:?} → {:?}", expect.title, rating_of(&before), after));
+    let after = rating_of(&s.track_tags(target)?);
+    log(&format!("intern: Bewertung „{title}“: {:?} → {:?}", rating_of(&before), after));
     Ok(RatingState::Rated(after))
+}
+
+// ---------------------------------------------------------------- Wiedergabeverlauf
+
+const SIG_VIRTUAL_HISTORY: &str = "Sooloos.Broker.Api.Library::VirtualHistoryQuery(System.Sooid, Sooloos.Broker.Api.HistoryQueryCriteria, Sooloos.Broker.Api.VirtualQueryParameters, Base.ResultCallback<Sooloos.Broker.Api.VirtualHistoryPlayQuery>)";
+const SIG_HISTORY_RETAIN: &str = "Sooloos.Broker.Api.VirtualHistoryPlayQuery::RetainPage(int, Base.ResultCallback)";
+const SIG_HISTORY_RELEASE: &str = "Sooloos.Broker.Api.VirtualHistoryPlayQuery::ReleasePage(int, Base.ResultCallback)";
+const SIG_HISTORY_DISPOSE: &str = "Sooloos.Broker.Api.VirtualHistoryPlayQuery::Dispose()";
+const HISTORY_CRITERIA: (&str, &[(&str, u32)]) = ("Sooloos.Broker.Api.HistoryQueryCriteria", &[]);
+const VIRTUAL_QUERY_PARAMS: (&str, &[(&str, u32)]) = ("Sooloos.Broker.Api.VirtualQueryParameters", &[
+    ("int Sooloos.Broker.Api.VirtualQueryParameters::PageSize", 0),
+    ("object Sooloos.Broker.Api.VirtualQueryParameters::CopySelectionState", 23),
+]);
+const HISTORY_PAGE: u32 = 50;
+
+/// Ein gespielter Titel aus Roons Verlauf
+#[derive(Clone, Debug)]
+pub struct HistoryItem {
+    /// Stabile Kennung des Abspielvorgangs
+    pub id: String,
+    /// Zeitpunkt (Unix-Millisekunden)
+    pub played_at: i64,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub length: Option<f64>,
+    /// Bibliotheks-ID des Titels (None = nicht in der Bibliothek)
+    pub library_id: Option<i64>,
+    /// Bewertung; None = konnte nicht gelesen werden
+    pub rating: Option<RatingState>,
+}
+
+impl Session {
+    /// Aufruf ohne Antwort (der Core antwortet auf ReleasePage/Dispose nicht)
+    fn call_noreply(&mut self, oid: u64, signature: &str, args: &[u8]) -> Result<(), String> {
+        let mid = match self.methods.get(signature) {
+            Some(m) => *m,
+            None => {
+                let m = self.next_method;
+                self.next_method += 1;
+                let mut body = Vec::new();
+                write_flex_int(&mut body, m);
+                write_string(&mut body, signature);
+                self.send(&encode_request(CMD_DEFMETHOD, &body, None))?;
+                self.methods.insert(signature.to_string(), m);
+                m
+            }
+        };
+        let mut body = Vec::new();
+        write_flex_long(&mut body, oid);
+        write_flex_int(&mut body, mid);
+        body.extend_from_slice(args);
+        self.send(&encode_request(CMD_CALL, &body, None))
+    }
+
+    /// Bibliotheksobjekt zu einer Bibliotheks-ID holen (GetTrackLite)
+    fn library_track(&mut self, library: u64, lib_id: i64) -> Result<u64, String> {
+        let mut args = Vec::new();
+        write_flex_long(&mut args, lib_id as u64);
+        let res = self.call(library, SIG_GET_TRACK_LITE, &args)?;
+        if !res.ok() {
+            return Err(format!("GetTrackLite: {}", res.status));
+        }
+        let oid = match self.decode_return(&res.payload) {
+            Some(Val::Ref(o)) => o,
+            other => return Err(format!("GetTrackLite: unerwartete Rückgabe {other:?}")),
+        };
+        self.pump_until(Duration::from_secs(5), |s| s.graph.objects.get(&oid).is_some_and(|o| o.populated))?;
+        Ok(oid)
+    }
+}
+
+fn history_identity(v: Option<&Val>) -> Option<String> {
+    match v? {
+        Val::Int(n) => Some(format!("n:{n}")),
+        Val::Str(s) => Some(format!("s:{s}")),
+        Val::Bytes(b) => Some(format!("b:{}", hex(b))),
+        _ => None,
+    }
+}
+
+/// .NET-DateTime (Kind-Bits + Ticks seit 0001-01-01) → Unix-Millisekunden
+fn dotnet_to_unix_ms(raw: i64) -> i64 {
+    let ticks = (raw as u64 & ((1u64 << 62) - 1)) as i64;
+    (ticks - 621_355_968_000_000_000) / 10_000
+}
+
+fn library_id_of(t: &Obj) -> Option<i64> {
+    if let Some(id) = val_int(t.field("LibraryTrackId")) {
+        return Some(id);
+    }
+    // Manche Titelobjekte sind selbst Bibliotheksobjekte
+    let lib = t.str_field("DebugType").is_some_and(|d| d.contains("Library")) || t.type_name.contains("LibraryTrack");
+    if lib { val_int(t.field("TrackId")) } else { None }
+}
+
+/// Die letzten `limit` gespielten Titel aus Roons Verlauf (neueste zuerst), mit Bewertung.
+/// Nur lesend. Ablauf nach roon-api-reverse-engineering (examples/play-history.ts).
+pub fn read_history(host: &str, core_id: &str, limit: usize, log: impl Fn(&str) + Send + Clone + 'static) -> Result<Vec<HistoryItem>, String> {
+    let mut s = Session::connect(host, core_id, Box::new(log.clone()))?;
+    s.get_root()?;
+    s.pump_until(Duration::from_secs(12), |s| {
+        !s.graph.find_type("Library").is_empty() && !s.graph.find_type("Profile").is_empty()
+    })?;
+    let library = s.graph.find_type("Library").first().map(|x| x.0).ok_or("keine Library")?;
+    let profile_id = s
+        .graph
+        .find_type("Profile")
+        .iter()
+        .find_map(|(_, p)| match p.field("ProfileId") {
+            Some(Val::Bytes(b)) => Some(b.clone()),
+            _ => None,
+        })
+        .ok_or("keine Profil-ID")?;
+
+    let mut args = Vec::new();
+    write_flex_int(&mut args, profile_id.len() as u32);
+    args.extend_from_slice(&profile_id);
+    let criteria = s.inline_struct(HISTORY_CRITERIA, &[])?;
+    let mut ps = Vec::new();
+    write_flex_int(&mut ps, HISTORY_PAGE);
+    let params = s.inline_struct(VIRTUAL_QUERY_PARAMS, &[("PageSize", ps)])?;
+    args.extend_from_slice(&criteria);
+    args.extend_from_slice(&params);
+    let res = s.call(library, SIG_VIRTUAL_HISTORY, &args)?;
+    if !res.ok() {
+        return Err(format!("VirtualHistoryQuery: {}", res.status));
+    }
+    let query = match s.decode_return(&res.payload) {
+        Some(Val::Ref(o)) => o,
+        _ => Reader::new(&res.payload).flex_long().map_err(|_| "VirtualHistoryQuery: keine Objekt-ID")?,
+    };
+    let result = read_history_pages(&mut s, query, limit, &log);
+    let _ = s.call_noreply(query, SIG_HISTORY_DISPOSE, &[]);
+    let mut items = result?;
+
+    // Bewertungen über das Bibliotheksobjekt lesen (wie beim laufenden Titel)
+    for it in items.iter_mut() {
+        let Some(lib_id) = it.library_id else {
+            it.rating = Some(RatingState::NotInLibrary);
+            continue;
+        };
+        match s.library_track(library, lib_id).and_then(|t| s.track_tags(t)) {
+            Ok(tags) => it.rating = Some(RatingState::Rated(rating_of(&tags))),
+            Err(e) => log(&format!("intern: Verlauf, Bewertung „{}“: {e}", it.title)),
+        }
+    }
+    log(&format!("intern: Verlauf: {} Titel gelesen", items.len()));
+    Ok(items)
+}
+
+fn read_history_pages(s: &mut Session, query: u64, limit: usize, log: &impl Fn(&str)) -> Result<Vec<HistoryItem>, String> {
+    s.pump_until(Duration::from_secs(6), |s| {
+        s.graph.objects.get(&query).is_some_and(|q| matches!(q.field("Count"), Some(Val::Int(_))))
+    })?;
+    let total = val_int(s.graph.objects.get(&query).and_then(|q| q.field("Count"))).ok_or("Verlauf: keine Anzahl")?;
+    if total <= 0 || limit == 0 {
+        return Ok(Vec::new());
+    }
+    let total = total as u32;
+    // Seite 0 und letzte Seite holen: so stimmt es unabhängig von der Sortierrichtung
+    let last = (total - 1) / HISTORY_PAGE;
+    let mut pages = vec![0u32];
+    if last > 0 {
+        pages.push(last);
+    }
+    let mut expected = 0usize;
+    for page in pages {
+        let mut a = Vec::new();
+        write_flex_int(&mut a, page);
+        let res = s.call(query, SIG_HISTORY_RETAIN, &a)?;
+        if !res.ok() {
+            return Err(format!("RetainPage({page}): {}", res.status));
+        }
+        let in_page = (total - page * HISTORY_PAGE).min(HISTORY_PAGE) as usize;
+        expected += in_page;
+        s.pump_until(Duration::from_secs(5), |s| s.graph.find_type("HistoryPlay").len() >= expected)?;
+        // Titel- und Albumobjekte nachladen lassen
+        s.pump_until(Duration::from_secs(4), |s| {
+            s.graph.find_type("HistoryPlay").iter().all(|(_, p)| {
+                let t = val_ref(p.field("Track")).and_then(|t| s.graph.objects.get(&t));
+                let al = t.and_then(|t| val_ref(t.field("Album"))).and_then(|a| s.graph.objects.get(&a));
+                t.is_some_and(|t| t.populated) && al.is_some_and(|a| a.populated)
+            })
+        })?;
+        // Genau einmal freigeben (der Core antwortet darauf nicht)
+        s.call_noreply(query, SIG_HISTORY_RELEASE, &a)?;
+    }
+
+    let mut seen = std::collections::HashSet::new();
+    let mut items = Vec::new();
+    let mut first_logged = false;
+    for (_, p) in s.graph.find_type("HistoryPlay") {
+        let Some(id) = history_identity(p.field("HistoryPlayId")) else { continue };
+        let Some(time) = val_int(p.field("Time")) else { continue };
+        let Some(t) = val_ref(p.field("Track")).and_then(|t| s.graph.objects.get(&t)) else { continue };
+        let Some(title) = t.str_field("Title") else { continue };
+        if !first_logged {
+            log(&format!("intern: Verlauf, Beispiel-Titel: {}", describe(t)));
+            first_logged = true;
+        }
+        let album = val_ref(t.field("Album")).and_then(|a| s.graph.objects.get(&a));
+        if !seen.insert(id.clone()) {
+            continue;
+        }
+        items.push(HistoryItem {
+            id,
+            played_at: dotnet_to_unix_ms(time),
+            title: title.to_string(),
+            artist: album.and_then(|a| a.str_field("PerformedBy")).unwrap_or("").to_string(),
+            album: album.and_then(|a| a.str_field("Title")).unwrap_or("").to_string(),
+            length: val_int(t.field("LengthSeconds")).map(|l| l as f64),
+            library_id: library_id_of(t),
+            rating: None,
+        });
+    }
+    items.sort_by(|a, b| b.played_at.cmp(&a.played_at));
+    items.truncate(limit);
+    Ok(items)
+}
+
+/// Bewertung eines Titels aus dem Verlauf setzen (über seine Bibliotheks-ID).
+/// Prüft vorher Titel und Länge; fügt NIEMALS etwas zur Bibliothek hinzu.
+pub fn set_rating_by_library_id(host: &str, core_id: &str, library_id: i64, expect: &Expect, stars: Option<u8>, log: impl Fn(&str) + Send + Clone + 'static) -> Result<RatingState, String> {
+    let mut s = Session::connect(host, core_id, Box::new(log.clone()))?;
+    s.get_root()?;
+    s.pump_until(Duration::from_secs(12), |s| {
+        !s.graph.find_type("Library").is_empty() && !s.graph.find_type("Profile").is_empty()
+    })?;
+    let library = s.graph.find_type("Library").first().map(|x| x.0).ok_or("keine Library")?;
+    let profile = s.graph.find_type("Profile").first().map(|x| x.0).ok_or("kein Profil")?;
+    let target = s.library_track(library, library_id)?;
+    let obj = s.graph.objects.get(&target).cloned().ok_or("Titelobjekt fehlt")?;
+    if !same_track(&obj, expect) {
+        log(&format!("intern: Verlauf: Titel passt nicht ({:?} statt {:?}) – nichts getan", obj.str_field("Title"), expect.title));
+        return Err("Titel passt nicht".into());
+    }
+    apply_rating(&mut s, library, profile, target, &expect.title, stars, &log)
 }
 
 #[cfg(test)]
@@ -1469,10 +1722,17 @@ mod rating_tests {
     use super::*;
     #[test]
     fn parse() {
-        assert_eq!(parse_rating("Rating: 4"), Some(4));
+        assert_eq!(parse_rating("Rating: 4"), Some(8));
+        assert_eq!(parse_rating("Rating: 3.5"), Some(7));
+        assert_eq!(parse_rating("Rating: 3,5"), Some(7));
+        assert_eq!(parse_rating("Rating: 0.5"), Some(1));
         assert_eq!(parse_rating("Rating: 0"), None);
         assert_eq!(parse_rating("Rating: 6"), None);
+        assert_eq!(parse_rating("Rating: 2.3"), None);
         assert_eq!(parse_rating("Panel-Test"), None);
-        assert_eq!(rating_tag_name(3), "Rating: 3");
+        assert_eq!(rating_tag_name(6), "Rating: 3");
+        assert_eq!(rating_tag_name(7), "Rating: 3.5");
+        assert_eq!(rating_tag_name(1), "Rating: 0.5");
+        assert_eq!(dotnet_to_unix_ms(621_355_968_000_000_000 | (1 << 62)), 0);
     }
 }

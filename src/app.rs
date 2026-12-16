@@ -3,8 +3,8 @@ use roon_nowplaying::roon;
 use roon_nowplaying::config::{Config, Corner, Mode};
 use roon_nowplaying::demo::{self, DEMO_ZONE_ID, Demo};
 use roon_nowplaying::model::{Ctl, Msg, OutputVol, PlayState, QueueEntry, Req, VolKind, ZoneInfo, fmt_time};
-use roon_nowplaying::internal::{Expect, RatingState};
-use roon_nowplaying::render::{self, Controls, Fonts, Hit, ListRow, ListView, Mark, RatingView, Renderer, SLIDE, View, VolView};
+use roon_nowplaying::internal::{Expect, HistoryItem, RatingState};
+use roon_nowplaying::render::{self, Controls, Fonts, Hit, ListRow, ListView, Mark, RatingView, Renderer, RowRating, SLIDE, View, VolView};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
@@ -486,6 +486,9 @@ enum DrawerKind {
 }
 
 /// Aufklappliste (Wiedergabeliste bzw. Wiedergabegeräte)
+/// So viele gespielte Titel zeigt die Wiedergabeliste
+const HISTORY_ROWS: usize = 20;
+
 struct Drawer {
     kind: DrawerKind,
     rows: Vec<ListRow>,
@@ -494,6 +497,10 @@ struct Drawer {
     visible: usize,
     scroll: usize,
     hover: Option<usize>,
+    /// (Zeile, Sterne) unter der Maus – Vorschau der Bewertung im Verlauf
+    star_hover: Option<(usize, u8)>,
+    /// Zeile → Index im Verlauf (None = keine Verlaufszeile)
+    hist_index: Vec<Option<usize>>,
     pressed: Option<usize>,
     opens_up: bool,
     x: i32,
@@ -544,6 +551,15 @@ struct App {
     hook: Option<HHOOK>,
     dr: Drawer,
     queue_wanted: bool,
+    /// Letztes Ergebnis der Wiedergabeliste (für den Neuaufbau, wenn der Verlauf eintrifft)
+    queue_res: Option<Result<Vec<QueueEntry>, String>>,
+    /// Zuletzt gespielte Titel (neueste zuerst); None = wird geladen
+    history: Option<Vec<HistoryItem>>,
+    history_err: Option<String>,
+    /// Bibliotheks-IDs, deren Bewertung gerade gespeichert wird
+    history_busy: HashSet<i64>,
+    /// Anzahl Verlaufszeilen in der offenen Liste (für die Scrollposition)
+    hist_rows_shown: usize,
     /// Bewertung des angezeigten Titels
     rating_view: RatingView,
     rating_read: Option<Instant>,
@@ -1059,6 +1075,22 @@ impl App {
                     self.on_queue(res);
                 }
             }
+            Msg::History(res) => {
+                match res {
+                    Ok(items) => {
+                        self.history = Some(items);
+                        self.history_err = None;
+                    }
+                    Err(e) => {
+                        self.history = Some(Vec::new());
+                        self.history_err = Some(e);
+                    }
+                }
+                if self.dr.open && self.dr.kind == DrawerKind::Queue {
+                    self.build_queue_drawer();
+                }
+            }
+            Msg::HistoryRating(lib_id, res) => self.on_history_rating(lib_id, res),
             Msg::Cover(key, img) => {
                 self.pending.remove(&key);
                 self.covers.insert(key.clone(), img);
@@ -1437,10 +1469,16 @@ impl App {
     fn request_queue(&mut self) {
         if let Some(d) = &self.demo {
             self.queue_for = Some(DEMO_ZONE_ID.into());
+            self.history = Some(Vec::new());
+            self.history_err = None;
             let q = d.queue();
             self.on_queue(Ok(q));
             return;
         }
+        // Verlauf bei jedem Öffnen neu lesen (internes Protokoll, nur lesend)
+        self.history = None;
+        self.history_err = None;
+        let _ = self.req_tx.send(Req::History(HISTORY_ROWS));
         match self.current.clone() {
             Some(zone) => {
                 self.queue_for = Some(zone.clone());
@@ -1459,16 +1497,60 @@ impl App {
             return;
         }
         self.queue_wanted = false;
+        self.queue_res = Some(res);
+        self.build_queue_drawer();
+    }
+
+    /// Liste aufbauen: gespielte Titel (älteste oben, mit Sternen), dann laufender und kommende Titel
+    fn build_queue_drawer(&mut self) {
+        let Some(res) = self.queue_res.clone() else { return };
+        let showing = self.dr.open && self.dr.kind == DrawerKind::Queue;
         let zone = self.queue_for.clone().unwrap_or_default();
         let demo = zone == DEMO_ZONE_ID;
         let mut rows = Vec::new();
         let mut actions = Vec::new();
+        let mut hist_index = Vec::new();
         let mut detail = String::new();
-        let info = |t: &str| ListRow { text: t.into(), detail: String::new(), marked: false, enabled: false };
+        let info = |t: &str| ListRow { text: t.into(), detail: String::new(), marked: false, enabled: false, rating: None, dim: true };
+
+        // Verlauf
+        match (&self.history, &self.history_err) {
+            (None, _) if !demo => {
+                rows.push(info("Gespielte Titel werden geladen …"));
+                actions.push(None);
+                hist_index.push(None);
+            }
+            (Some(_), Some(_)) => {
+                rows.push(info("Gespielte Titel nicht verfügbar"));
+                actions.push(None);
+                hist_index.push(None);
+            }
+            (Some(items), None) => {
+                for (i, it) in items.iter().enumerate().rev() {
+                    let mut text = it.title.clone();
+                    if !it.artist.is_empty() {
+                        text += &format!(" – {}", it.artist);
+                    }
+                    let busy = it.library_id.is_some_and(|id| self.history_busy.contains(&id));
+                    let rating = match it.rating {
+                        Some(RatingState::NotInLibrary) => RowRating::NotInLibrary,
+                        Some(RatingState::Rated(r)) => RowRating::Stars(r, busy),
+                        None => RowRating::Unknown,
+                    };
+                    rows.push(ListRow { text, detail: String::new(), marked: false, enabled: true, rating: Some(rating), dim: true });
+                    actions.push(None);
+                    hist_index.push(Some(i));
+                }
+            }
+            _ => {}
+        }
+        let hist_rows = rows.len();
+
         match res {
             Ok(items) if items.is_empty() => {
                 rows.push(info("Die Wiedergabeliste ist leer"));
                 actions.push(None);
+                hist_index.push(None);
             }
             Ok(items) => {
                 detail = if items.len() == 1 { "1 Titel".into() } else { format!("{} Titel", items.len()) };
@@ -1482,6 +1564,8 @@ impl App {
                         detail: it.length.map(fmt_time).unwrap_or_default(),
                         marked: i == 0, // erster Eintrag = laufender Titel
                         enabled: true,
+                        rating: None,
+                        dim: false,
                     });
                     actions.push(if i == 0 {
                         None
@@ -1490,17 +1574,94 @@ impl App {
                     } else {
                         Some(PanelCmd::Play(zone.clone(), it.id))
                     });
+                    hist_index.push(None);
                 }
             }
             Err(_) => {
                 rows.push(info("Wiedergabeliste nicht verfügbar"));
                 actions.push(None);
+                hist_index.push(None);
             }
         }
+        self.dr.hist_index = hist_index;
         if showing {
+            // Kommen Verlaufszeilen oben dazu, Ansicht entsprechend mitschieben
+            let grow = hist_rows as isize - self.hist_rows_shown as isize;
+            self.dr.scroll = (self.dr.scroll as isize + grow).max(0) as usize;
             self.set_drawer_rows(rows, actions, detail);
         } else {
             self.open_drawer(DrawerKind::Queue, rows, actions, detail);
+            // Start: laufender Titel sichtbar, darüber die letzten zwei gespielten
+            self.dr.scroll = hist_rows.saturating_sub(2);
+            self.layout_drawer();
+            self.drawer_redraw();
+        }
+        self.hist_rows_shown = hist_rows;
+    }
+
+    /// Bewertung eines gespielten Titels setzen (halbe Sterne); Tipp auf den aktuellen Wert entfernt sie
+    fn rate_history(&mut self, idx: usize, k: u8) {
+        let Some(items) = &self.history else { return };
+        let Some(it) = items.get(idx) else { return };
+        let Some(lib_id) = it.library_id else { return }; // nie etwas zur Bibliothek hinzufügen
+        let Some(RatingState::Rated(cur)) = it.rating else { return };
+        if self.history_busy.contains(&lib_id) {
+            return;
+        }
+        let new = if cur == Some(k) { None } else { Some(k) };
+        let expect = Expect { title: it.title.clone(), length: it.length };
+        log(&format!("Verlauf: Bewertung „{}“ → {:?}", it.title, new));
+        self.history_busy.insert(lib_id);
+        if let Some(items) = self.history.as_mut() {
+            for x in items.iter_mut().filter(|x| x.library_id == Some(lib_id)) {
+                x.rating = Some(RatingState::Rated(new));
+            }
+        }
+        let _ = self.req_tx.send(Req::SetHistoryRating { library_id: lib_id, expect, stars: new });
+        self.build_queue_drawer();
+    }
+
+    /// Neue Bewertung des laufenden Titels auch im Verlauf zeigen (Abgleich über Titel und Länge)
+    fn sync_history_rating(&mut self, r: Option<u8>) {
+        let Some(t) = self.current_entry().and_then(|e| e.z.track.clone()) else { return };
+        let mut hit = false;
+        if let Some(items) = self.history.as_mut() {
+            for x in items.iter_mut() {
+                let same_len = match (x.length, t.length) {
+                    (Some(a), Some(b)) => (a - b).abs() <= 1.5,
+                    _ => true,
+                };
+                if matches!(x.rating, Some(RatingState::Rated(_))) && same_len && x.title.trim().eq_ignore_ascii_case(t.title.trim()) {
+                    x.rating = Some(RatingState::Rated(r));
+                    hit = true;
+                }
+            }
+        }
+        if hit && self.dr.open && self.dr.kind == DrawerKind::Queue {
+            self.build_queue_drawer();
+        }
+    }
+
+    fn on_history_rating(&mut self, lib_id: i64, res: Result<RatingState, String>) {
+        self.history_busy.remove(&lib_id);
+        let mut title = None;
+        if let Some(items) = self.history.as_mut() {
+            for x in items.iter_mut().filter(|x| x.library_id == Some(lib_id)) {
+                match &res {
+                    Ok(r) => x.rating = Some(*r),
+                    Err(_) => x.rating = None, // Stand unbekannt → „–“
+                }
+                title = Some((x.title.clone(), x.length));
+            }
+        }
+        if self.dr.open && self.dr.kind == DrawerKind::Queue {
+            self.build_queue_drawer();
+        }
+        // Gleicher Titel läuft gerade? Dann die Sterne im Panel neu lesen
+        if let (Some((t, _)), Some(cur)) = (title, self.current_entry().and_then(|e| e.z.track.as_ref())) {
+            if t.trim().eq_ignore_ascii_case(cur.title.trim()) && !self.rating_busy {
+                self.request_rating();
+            }
         }
     }
 
@@ -1553,7 +1714,12 @@ impl App {
         let was_busy = std::mem::take(&mut self.rating_busy);
         match res {
             Ok(RatingState::NotInLibrary) => self.rating_view = RatingView::NotInLibrary,
-            Ok(RatingState::Rated(r)) => self.rating_view = RatingView::Stars(r),
+            Ok(RatingState::Rated(r)) => {
+                self.rating_view = RatingView::Stars(r);
+                if was_busy {
+                    self.sync_history_rating(r);
+                }
+            }
             Err(_) if was_busy => {
                 // Setzen fehlgeschlagen: echten Stand neu lesen
                 self.rating_view = RatingView::Loading;
@@ -1657,6 +1823,8 @@ impl App {
             detail: "folgt Windows".into(),
             marked: self.cfg.monitor.is_none(),
             enabled: true,
+            rating: None,
+            dim: false,
         }];
         let mut actions = vec![Some(PanelCmd::Monitor(None))];
         for (i, m) in monitors().iter().enumerate() {
@@ -1667,6 +1835,8 @@ impl App {
                 detail: format!("{w}×{h}{}", if m.primary { " · Haupt" } else { "" }),
                 marked: self.cfg.monitor.as_deref() == Some(m.name.as_str()),
                 enabled: true,
+                rating: None,
+                dim: false,
             });
             actions.push(Some(PanelCmd::Monitor(Some(m.name.clone()))));
         }
@@ -1679,6 +1849,8 @@ impl App {
             detail: "spielende Zone".into(),
             marked: self.cfg.zone.is_none(),
             enabled: true,
+            rating: None,
+            dim: false,
         }];
         let mut actions = vec![Some(PanelCmd::Zone(None))];
         for e in self.zones.iter().filter(|e| e.z.id != DEMO_ZONE_ID) {
@@ -1698,6 +1870,8 @@ impl App {
                 detail,
                 marked: self.cfg.zone.as_deref() == Some(e.z.name.as_str()),
                 enabled: true,
+                rating: None,
+                dim: false,
             });
             actions.push(Some(PanelCmd::Zone(Some(e.z.name.clone()))));
         }
@@ -1707,6 +1881,8 @@ impl App {
                 detail: String::new(),
                 marked: false,
                 enabled: false,
+                rating: None,
+                dim: false,
             });
             actions.push(None);
         }
@@ -1761,6 +1937,7 @@ impl App {
             visible: self.dr.visible,
             scroll: self.dr.scroll,
             hover: self.dr.hover,
+            star_hover: self.dr.star_hover,
             opens_up: self.dr.opens_up,
             mark: if self.dr.kind == DrawerKind::Queue { Mark::Play } else { Mark::Check },
             x0: render::card_bounds(self.cols).0,
@@ -1887,16 +2064,29 @@ impl App {
             self.dr.tracking = true;
         }
         let h = self.dr_hit(lp);
-        if h != self.dr.hover {
+        let sh = h.and_then(|i| self.dr_star_hit(i, lp).map(|k| (i, k)));
+        if h != self.dr.hover || sh != self.dr.star_hover {
             self.dr.hover = h;
+            self.dr.star_hover = sh;
             self.drawer_redraw();
         }
     }
 
+    /// Stern unter der Maus in einer Verlaufszeile (nur wenn dort Sterne stehen)
+    fn dr_star_hit(&self, row: usize, lp: LPARAM) -> Option<u8> {
+        if !matches!(self.dr.rows.get(row).and_then(|r| r.rating), Some(RowRating::Stars(_, false))) {
+            return None;
+        }
+        let x = (lp.0 & 0xFFFF) as i16 as f32 / self.dr.scale;
+        let (_, x1) = render::card_bounds(self.cols);
+        render::list_star_hit(x, x1, self.dr.rows.len() > self.dr.visible)
+    }
+
     fn dr_mouse_leave(&mut self) {
         self.dr.tracking = false;
-        if self.dr.hover.is_some() {
+        if self.dr.hover.is_some() || self.dr.star_hover.is_some() {
             self.dr.hover = None;
+            self.dr.star_hover = None;
             if self.dr.open {
                 self.drawer_redraw();
             }
@@ -1910,6 +2100,14 @@ impl App {
             return;
         }
         let i = h.unwrap();
+        // Verlaufszeile: nur die Sterne reagieren, die Liste bleibt offen
+        if let Some(Some(hidx)) = self.dr.hist_index.get(i).copied() {
+            if let Some(k) = self.dr_star_hit(i, lp) {
+                self.dr.star_hover = None;
+                self.rate_history(hidx, k);
+            }
+            return;
+        }
         let act = self.dr.actions.get(i).cloned().flatten();
         self.close_drawer();
         if let Some(a) = act {
@@ -2464,6 +2662,8 @@ pub fn run() {
                 visible: 1,
                 scroll: 0,
                 hover: None,
+                star_hover: None,
+                hist_index: Vec::new(),
                 pressed: None,
                 opens_up: true,
                 x: 0,
@@ -2475,6 +2675,11 @@ pub fn run() {
                 tracking: false,
             },
             queue_wanted: false,
+            queue_res: None,
+            history: None,
+            history_err: None,
+            history_busy: HashSet::new(),
+            hist_rows_shown: 0,
             rating_view: RatingView::Hidden,
             rating_read: None,
             rating_busy: false,

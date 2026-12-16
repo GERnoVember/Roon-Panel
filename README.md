@@ -4,7 +4,7 @@
 
 A small "now playing" panel for [Roon](https://roon.app) on Windows 11, plus a home screen widget
 for Android ([below](#android-widget)): cover art, title, artist,
-album, progress, playback controls, volume, queue, zone selection and a **1–5 star rating per track**.
+album, progress, playback controls, volume, queue, zone selection and a **star rating per track** (half stars included).
 It sits at a screen position of your choice and either stays visible or appears only when a new track
 starts.
 
@@ -55,7 +55,7 @@ The menus (tray and panel) are in German.
 | Volume | Drag or click the slider, the speaker icon mutes, the mouse wheel over the panel changes the volume. Devices without a fixed value show −/+. Grouped zones are adjusted proportionally. |
 | Stars below the cover | Track rating, see [Star rating](#star-rating) |
 | Left edge | **Pin** (top): upright = always visible, tilted = hide automatically. **Monitor** (bottom): choose the screen |
-| Right edge | **Queue** (top): upcoming tracks, a click plays from there. **Output** (bottom): choose the zone whose information the panel shows |
+| Right edge | **Queue** (top): the last 20 played tracks with their stars (rate them afterwards), then the upcoming tracks – a click plays from there. **Output** (bottom): choose the zone whose information the panel shows |
 
 The buttons on the left and right only appear when the mouse reaches that edge: the card then grows
 on that side (near the screen edge it moves inwards a little). A hairline at the card edge marks the
@@ -68,10 +68,14 @@ Roon has no per-track star ratings (only heart and ban), and its official extens
 API cannot read or write tags. The panel therefore uses **Roon's internal protocol**, the one the Roon
 desktop app itself uses (TCP port 9332 on the Core):
 
-- A rating of *k* stars is stored as the Roon tag **"Rating: k"** (1–5). In Roon you can browse and
-  focus on these tags.
-- A click on star *k* sets that rating and removes any other "Rating:" tag from the track. A click on
-  the current rating removes it. Missing tags are created the first time they are needed.
+- Ratings are stored as Roon tags **"Rating: 0.5"**, **"Rating: 1"**, **"Rating: 1.5"** … **"Rating: 5"**.
+  In Roon you can browse and focus on these tags.
+- A click on the left half of a star sets a half star, on the right half a full one. Any other
+  "Rating:" tag is removed from the track; a click on the current rating removes it. Missing tags
+  are created the first time they are needed.
+- The queue list also shows the **last 20 played tracks** from Roon's play history (also from other
+  zones or from before the panel was started) with their stars, so tracks can be rated afterwards.
+  Before changing such a track, the panel checks its title and length against the library.
 - **The panel never adds anything to your library.** Tracks that are not in the library show
   "nicht in Bibliothek" (not in library) instead of stars, and nothing is changed.
 - Before changing anything, the panel checks that the track playing in the Core is the one it shows
@@ -93,8 +97,9 @@ Vulkandr (both MIT), see [Credits](#credits).
 
 `RoonPanel.apk` (Android 12 or newer, 64-bit ARM) adds a 4×2 home screen widget with the same
 functions as the Windows panel except the Windows-specific ones (pin, monitor): cover, title, artist,
-album, progress, previous/play/pause/next, volume −/+ (tap the value to mute), queue (tap a track to
-play from there), zone selection and the **star rating** – with the same rule: tracks outside the
+album, progress, previous/play/pause/next, volume −/+ (tap the value to mute), queue with the last 20
+played tracks (rate them afterwards; tap an upcoming track to play from there), zone selection and
+the **star rating** with half stars (left half of a star) – with the same rule: tracks outside the
 library are never changed or added.
 
 1. Install the APK (allow "install unknown apps" for your browser or file manager once).

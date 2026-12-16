@@ -462,7 +462,8 @@ pub fn hit_test(x: f32, y: f32, text_off: f32, cols: [f32; 2]) -> Hit {
     for k in 0..5u8 {
         let cx = STAR_X0 + k as f32 * STAR_DX;
         if inside(cx - STAR_DX / 2.0, STAR_Y - 11.0, STAR_DX, 22.0) {
-            return Hit::Star(k + 1);
+            // linke Hälfte = halber Stern; Wert in halben Sternen (1..=10)
+            return Hit::Star(2 * k + if x < cx { 1 } else { 2 });
         }
     }
     let row = |cx: f32, r: f32| inside(cx - r, CTL_Y - 14.0, 2.0 * r, 28.0);
@@ -699,6 +700,65 @@ fn star_path(cx: f32, cy: f32, r: f32) -> Option<SkPath> {
     }
     pb.close();
     pb.finish()
+}
+
+/// Linke Hälfte eines Sterns
+fn half_star_path(cx: f32, cy: f32, r: f32) -> Option<SkPath> {
+    let pts: Vec<(f32, f32)> = (0..10)
+        .map(|i| {
+            let ang = -std::f32::consts::FRAC_PI_2 + i as f32 * std::f32::consts::PI / 5.0;
+            let rr = if i % 2 == 0 { r } else { r * 0.45 };
+            (cx + rr * ang.cos(), cy + rr * ang.sin())
+        })
+        .collect();
+    // Sutherland–Hodgman gegen die Halbebene x <= cx
+    let mut out: Vec<(f32, f32)> = Vec::new();
+    for i in 0..pts.len() {
+        let a = pts[i];
+        let b = pts[(i + 1) % pts.len()];
+        let (ain, bin) = (a.0 <= cx, b.0 <= cx);
+        if ain {
+            out.push(a);
+        }
+        if ain != bin {
+            let t = (cx - a.0) / (b.0 - a.0);
+            out.push((cx, a.1 + t * (b.1 - a.1)));
+        }
+    }
+    let mut pb = PathBuilder::new();
+    for (i, (x, y)) in out.iter().enumerate() {
+        if i == 0 { pb.move_to(*x, *y) } else { pb.line_to(*x, *y) }
+    }
+    pb.close();
+    pb.finish()
+}
+
+/// Fünf Sterne mit halben Stufen zeichnen (value/preview in halben Sternen)
+#[allow(clippy::too_many_arguments)]
+fn draw_stars(pm: &mut Pixmap, x0: f32, dx: f32, cy: f32, r: f32, s: f32, value: u8, preview: Option<u8>, dim: bool) {
+    let shown = preview.unwrap_or(value);
+    for k in 1..=5u8 {
+        let cx = (x0 + (k - 1) as f32 * dx) * s;
+        let Some(path) = star_path(cx, cy, r * s) else { continue };
+        let full = shown >= 2 * k;
+        let half = !full && shown == 2 * k - 1;
+        let (fa, oa) = match (dim, preview.is_some()) {
+            (true, _) => (110, 45),
+            (false, true) => (255, 140),
+            (false, false) => (235, 95),
+        };
+        if full {
+            fill(pm, &path, &paint(242, 242, 244, fa));
+            continue;
+        }
+        let st = Stroke { width: 1.2 * s, line_join: tiny_skia::LineJoin::Round, ..Stroke::default() };
+        pm.stroke_path(&path, &paint(242, 242, 244, oa), &st, Transform::identity(), None);
+        if half {
+            if let Some(h) = half_star_path(cx, cy, r * s) {
+                fill(pm, &h, &paint(242, 242, 244, fa));
+            }
+        }
+    }
 }
 
 /// Monitor
@@ -1005,24 +1065,7 @@ impl Renderer {
                     (RatingView::Stars(_), Hit::Star(k)) => Some(k),
                     _ => None,
                 };
-                for k in 1..=5u8 {
-                    let Some(path) = star_path((STAR_X0 + (k - 1) as f32 * STAR_DX) * s, cy, STAR_R * s) else { continue };
-                    let filled = match preview {
-                        Some(p) => k <= p,
-                        None => k <= current,
-                    };
-                    if r == RatingView::Loading {
-                        let st = Stroke { width: 1.1 * s, line_join: tiny_skia::LineJoin::Round, ..Stroke::default() };
-                        pm.stroke_path(&path, &paint(242, 242, 244, 45), &st, Transform::identity(), None);
-                    } else if filled {
-                        let a = if preview.is_some() { 255 } else { 235 };
-                        fill(pm, &path, &paint(242, 242, 244, a));
-                    } else {
-                        let a = if preview.is_some() { 140 } else { 95 };
-                        let st = Stroke { width: 1.2 * s, line_join: tiny_skia::LineJoin::Round, ..Stroke::default() };
-                        pm.stroke_path(&path, &paint(242, 242, 244, a), &st, Transform::identity(), None);
-                    }
-                }
+                draw_stars(pm, STAR_X0, STAR_DX, cy, STAR_R, s, current, preview, r == RatingView::Loading);
             }
         }
     }
@@ -1120,6 +1163,37 @@ pub struct ListRow {
     pub detail: String,
     pub marked: bool,
     pub enabled: bool,
+    /// Sterne rechts statt `detail` (Wiedergabeverlauf)
+    pub rating: Option<RowRating>,
+    /// blasser darstellen (schon gespielt)
+    pub dim: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RowRating {
+    /// Bewertung in halben Sternen (None = keine); busy = wird gerade gespeichert
+    Stars(Option<u8>, bool),
+    NotInLibrary,
+    Unknown,
+}
+
+const ROW_STAR_DX: f32 = 13.0;
+const ROW_STAR_R: f32 = 5.2;
+
+fn list_right(x1: f32, scrolling: bool) -> f32 {
+    x1 - 16.0 - if scrolling { 6.0 } else { 0.0 }
+}
+
+/// Stern unter dem Mauszeiger in einer Listenzeile (halbe Sterne 1..=10)
+pub fn list_star_hit(x: f32, x1: f32, scrolling: bool) -> Option<u8> {
+    let right = list_right(x1, scrolling);
+    let left = right - 5.0 * ROW_STAR_DX;
+    if x < left - 2.0 || x > right + 2.0 {
+        return None;
+    }
+    let k = (((x - left) / ROW_STAR_DX).floor() as i32).clamp(0, 4) as u8;
+    let cx = left + (k as f32 + 0.5) * ROW_STAR_DX;
+    Some(2 * k + if x < cx { 1 } else { 2 })
 }
 
 pub struct ListView<'a> {
@@ -1130,6 +1204,8 @@ pub struct ListView<'a> {
     pub visible: usize,
     pub scroll: usize,
     pub hover: Option<usize>,
+    /// (Zeile, Sterne) unter der Maus – Vorschau
+    pub star_hover: Option<(usize, u8)>,
     pub opens_up: bool,
     pub mark: Mark,
     /// Kartenkanten (wie das Panel)
@@ -1195,7 +1271,7 @@ impl Renderer {
         let top = list_content_top(v.opens_up) * s;
         let left = (v.x0 + 16.0) * s;
         let scrolling = v.rows.len() > v.visible;
-        let right = (v.x1 - 16.0 - if scrolling { 6.0 } else { 0.0 }) * s;
+        let right = list_right(v.x1, scrolling) * s;
 
         // Kopfzeile
         if let Some(f) = &self.fonts {
@@ -1247,16 +1323,41 @@ impl Renderer {
                     }
                 }
             }
+            // Sterne rechts (Verlauf)
+            let mut star_w = 0.0;
+            if let Some(rr) = row.rating {
+                star_w = 5.0 * ROW_STAR_DX * s;
+                let x0 = right / s - 5.0 * ROW_STAR_DX + ROW_STAR_DX / 2.0;
+                match rr {
+                    RowRating::Stars(val, busy) => {
+                        let preview = v.star_hover.filter(|(r, _)| *r == idx && !busy).map(|(_, k)| k);
+                        draw_stars(&mut pm, x0, ROW_STAR_DX, cy, ROW_STAR_R, s, val.unwrap_or(0), preview, busy);
+                    }
+                    RowRating::NotInLibrary | RowRating::Unknown => {
+                        if let Some(f) = &self.fonts {
+                            let t = if rr == RowRating::NotInLibrary { "nicht in Bibliothek" } else { "–" };
+                            let w = f.measure(t, 0, 10.5 * s);
+                            f.draw(&mut pm, t, 0, 10.5 * s, right - w, y0 + 19.5 * s, f32::MAX, fg, 0.4);
+                        }
+                    }
+                }
+            }
             let Some(f) = &self.fonts else { continue };
             let tx = (v.x0 + 34.0) * s;
             let base = y0 + 20.0 * s;
             let cap = (right - tx) * 0.45;
-            let dw = if row.detail.is_empty() { 0.0 } else { f.measure(&row.detail, 0, 12.0 * s).min(cap) };
-            if dw > 0.0 {
+            let dw = if star_w > 0.0 {
+                star_w
+            } else if row.detail.is_empty() {
+                0.0
+            } else {
+                f.measure(&row.detail, 0, 12.0 * s).min(cap)
+            };
+            if dw > 0.0 && star_w == 0.0 {
                 f.draw(&mut pm, &row.detail, 0, 12.0 * s, right - dw, base, cap, fg, if row.enabled { 0.55 } else { 0.35 });
             }
             let maxw = right - tx - dw - if dw > 0.0 { 14.0 * s } else { 0.0 };
-            let alpha = if !row.enabled { 0.5 } else if row.marked { 1.0 } else { 0.88 };
+            let alpha = if !row.enabled { 0.5 } else if row.marked { 1.0 } else if row.dim { 0.6 } else { 0.88 };
             f.draw(&mut pm, &row.text, if row.marked { 1 } else { 0 }, 13.0 * s, tx, base, maxw, fg, alpha);
         }
 

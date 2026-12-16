@@ -53,7 +53,7 @@ fn main() {
             active: Hit::None,
             controls: Some(Controls { can_prev: true, can_next: true, can_play_pause: true, playing: true, volume: vol(0.42, "42") }),
             pinned: false,
-            rating: RatingView::Stars(Some(4)),
+            rating: RatingView::Stars(Some(7)),
             marquee: None,
             cols: [0.0, 0.0],
         },
@@ -66,26 +66,33 @@ fn main() {
 
     // 2) Ausgeklappt: beide Randspalten offen, Wiedergabeliste klappt nach oben auf
     let cols = [1.0, 1.0];
-    let rows: Vec<ListRow> = [
-        ("Northern Lights – Aurora Ensemble", "4:14"),
-        ("Glass Harbour – Aurora Ensemble", "3:52"),
-        ("Midnight Ferry – Aurora Ensemble", "5:07"),
-        ("Low Tide – Aurora Ensemble", "4:31"),
-        ("Signal Fires – Aurora Ensemble feat. Mira Holt", "6:02"),
-        ("Afterglow – Aurora Ensemble", "3:28"),
-    ]
-    .iter()
-    .enumerate()
-    .map(|(i, (t, d))| ListRow { text: t.to_string(), detail: d.to_string(), marked: i == 0, enabled: true })
-    .collect();
+    // Gespielte Titel (mit Sternen) über dem laufenden Titel
+    let played = |t: &str, r: RowRating| ListRow { text: t.into(), detail: String::new(), marked: false, enabled: true, rating: Some(r), dim: true };
+    let mut rows: Vec<ListRow> = vec![
+        played("Harbour Bells – Aurora Ensemble", RowRating::Stars(Some(8), false)),
+        played("Paper Moons – Mira Holt", RowRating::NotInLibrary),
+        played("Glass Harbour – Aurora Ensemble", RowRating::Stars(Some(7), false)),
+    ];
+    rows.extend(
+        [
+            ("Northern Lights – Aurora Ensemble", "4:14"),
+            ("Midnight Ferry – Aurora Ensemble", "5:07"),
+            ("Low Tide – Aurora Ensemble", "4:31"),
+            ("Signal Fires – Aurora Ensemble feat. Mira Holt", "6:02"),
+        ]
+        .iter()
+        .enumerate()
+        .map(|(i, (t, d))| ListRow { text: t.to_string(), detail: d.to_string(), marked: i == 0, enabled: true, rating: None, dim: false }),
+    );
     let (x0, x1) = card_bounds(cols);
     let lv = ListView {
         header: "WIEDERGABELISTE",
-        header_detail: "6 Titel",
+        header_detail: "4 Titel",
         rows: &rows,
         visible: rows.len(),
         scroll: 0,
         hover: Some(2),
+        star_hover: Some((2, 9)),
         opens_up: true,
         mark: Mark::Play,
         x0,
@@ -106,7 +113,7 @@ fn main() {
             active: Hit::Queue,
             controls: Some(Controls { can_prev: true, can_next: true, can_play_pause: true, playing: true, volume: vol(0.42, "42") }),
             pinned: true,
-            rating: RatingView::Stars(Some(4)),
+            rating: RatingView::Stars(Some(7)),
             marquee: None,
             cols,
         },
