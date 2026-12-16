@@ -140,7 +140,7 @@ class RoonService : Service(), Bridge {
                 setReferenceCounted(false)
                 acquire()
             }
-        registerReceiver(screenOn, IntentFilter(Intent.ACTION_SCREEN_ON))
+        registerReceiver(screenOn, IntentFilter(Intent.ACTION_SCREEN_ON), RECEIVER_NOT_EXPORTED)
         Store.addListener(listener)
         Native.start(filesDir.absolutePath, this)
         refreshAll()
