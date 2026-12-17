@@ -1564,7 +1564,22 @@ impl App {
                 hist_index.push(None);
             }
             (Some(items), None) => {
+                // Roon trägt den laufenden Titel schon beim Start in den Verlauf ein – nicht doppelt zeigen
+                let cur = self.current_entry().and_then(|e| e.z.track.clone());
+                let skip_newest = match (items.first(), &cur) {
+                    (Some(h), Some(t)) => {
+                        let len_ok = match (h.length, t.length) {
+                            (Some(a), Some(b)) => (a - b).abs() <= 1.5,
+                            _ => true,
+                        };
+                        len_ok && h.title.trim().eq_ignore_ascii_case(t.title.trim())
+                    }
+                    _ => false,
+                };
                 for (i, it) in items.iter().enumerate().rev() {
+                    if i == 0 && skip_newest {
+                        continue;
+                    }
                     let mut text = it.title.clone();
                     if !it.artist.is_empty() {
                         text += &format!(" – {}", it.artist);
