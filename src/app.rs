@@ -2186,6 +2186,10 @@ impl App {
         let switching = self.dr.open && self.dr.kind != kind;
         self.dr.kind = kind;
         self.dr.scroll = 0;
+        // Verlaufszeilen gibt es nur in der Wiedergabeliste (sonst greifen alte Zuordnungen)
+        if kind != DrawerKind::Queue {
+            self.dr.hist_index.clear();
+        }
         self.set_drawer_rows(rows, actions, detail);
         if !self.dr.open || switching {
             self.dr.open = true;
@@ -2313,7 +2317,7 @@ impl App {
         }
         let i = h.unwrap();
         // Verlaufszeile: nur die Sterne reagieren, die Liste bleibt offen
-        if let Some(Some(hidx)) = self.dr.hist_index.get(i).copied() {
+        if let Some(Some(hidx)) = self.dr.hist_index.get(i).copied().filter(|_| self.dr.kind == DrawerKind::Queue) {
             if let Some(k) = self.dr_star_hit(i, lp) {
                 self.dr.star_hover = None;
                 self.rate_history(hidx, k);
