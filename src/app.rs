@@ -1547,7 +1547,8 @@ impl App {
         self.history_err = None;
         self.zone_q = None;
         if let Some(z) = self.current.clone() {
-            let _ = self.req_tx.send(Req::QueuePlayed(z, HISTORY_ROWS));
+            let name = self.current_entry().map(|e| e.z.name.clone()).unwrap_or_default();
+            let _ = self.req_tx.send(Req::QueuePlayed(z, name, HISTORY_ROWS));
         }
         match self.current.clone() {
             Some(zone) => {

@@ -1592,7 +1592,7 @@ fn qitem(s: &Session, q: &QTrack) -> Option<HistoryItem> {
 
 /// EXPERIMENTELL: gespielte (höchstens `limit`, mit Bewertung) und kommende Titel des laufenden Eintrags.
 /// Nur lesend.
-pub fn read_queue_played(host: &str, core_id: &str, zone_hex: &str, limit: usize, log: impl Fn(&str) + Send + Clone + 'static) -> Result<ZoneQueue, String> {
+pub fn read_queue_played(host: &str, core_id: &str, zone_hex: &str, zone_name: &str, limit: usize, log: impl Fn(&str) + Send + Clone + 'static) -> Result<ZoneQueue, String> {
     let mut s = Session::connect(host, core_id, Box::new(log.clone()))?;
     s.get_root()?;
     s.pump_until(Duration::from_secs(12), |s| !s.graph.find_type("Library").is_empty())?;
@@ -1617,6 +1617,27 @@ pub fn read_queue_played(host: &str, core_id: &str, zone_hex: &str, limit: usize
         }
     }
     log(&format!("EXPERIMENTELL: {} gespielte, {} kommende Titel im laufenden Eintrag", zq.played.len(), zq.upcoming.len()));
+    drop(s);
+
+    // Davor: Roons Verlauf dieser Zone (ältere Einträge der Wiedergabeliste), ohne die Titel des laufenden Eintrags
+    if zq.played.len() < limit {
+        let same = |a: &HistoryItem, b: &HistoryItem| {
+            let len_ok = match (a.length, b.length) {
+                (Some(x), Some(y)) => (x - y).abs() <= 1.5,
+                _ => true,
+            };
+            len_ok && a.title.trim().eq_ignore_ascii_case(b.title.trim())
+        };
+        let in_item: Vec<HistoryItem> = zq.played.iter().chain(zq.current.iter()).chain(zq.upcoming.iter()).cloned().collect();
+        match read_history_for(host, core_id, limit + in_item.len(), Some((zone_hex, zone_name)), log.clone()) {
+            Ok(hist) => {
+                let rest: Vec<HistoryItem> = hist.into_iter().filter(|h| !in_item.iter().any(|q| same(q, h))).collect();
+                let n = limit - zq.played.len();
+                zq.played.extend(rest.into_iter().take(n));
+            }
+            Err(e) => log(&format!("EXPERIMENTELL Verlauf: {e}")),
+        }
+    }
     Ok(zq)
 }
 
@@ -1746,6 +1767,12 @@ fn library_id_of(t: &Obj) -> Option<i64> {
 /// Die letzten `limit` gespielten Titel aus Roons Verlauf (neueste zuerst), mit Bewertung.
 /// Nur lesend. Ablauf nach roon-api-reverse-engineering (examples/play-history.ts).
 pub fn read_history(host: &str, core_id: &str, limit: usize, log: impl Fn(&str) + Send + Clone + 'static) -> Result<Vec<HistoryItem>, String> {
+    read_history_for(host, core_id, limit, None, log)
+}
+
+/// Wie `read_history`, optional nur Abspielvorgänge einer Zone (Zonen-ID, Zonenname) – sofern Roon
+/// das am Abspielvorgang erkennen lässt (EXPERIMENTELL; sonst ungefiltert).
+pub fn read_history_for(host: &str, core_id: &str, limit: usize, zone: Option<(&str, &str)>, log: impl Fn(&str) + Send + Clone + 'static) -> Result<Vec<HistoryItem>, String> {
     let mut s = Session::connect(host, core_id, Box::new(log.clone()))?;
     s.get_root()?;
     s.pump_until(Duration::from_secs(12), |s| {
@@ -1779,7 +1806,7 @@ pub fn read_history(host: &str, core_id: &str, limit: usize, log: impl Fn(&str) 
         Some(Val::Ref(o)) => o,
         _ => Reader::new(&res.payload).flex_long().map_err(|_| "VirtualHistoryQuery: keine Objekt-ID")?,
     };
-    let result = read_history_pages(&mut s, query, limit, &log);
+    let result = read_history_pages(&mut s, query, limit, zone, &log);
     let _ = s.call_noreply(query, SIG_HISTORY_DISPOSE, &[]);
     let mut items = result?;
 
@@ -1798,7 +1825,7 @@ pub fn read_history(host: &str, core_id: &str, limit: usize, log: impl Fn(&str) 
     Ok(items)
 }
 
-fn read_history_pages(s: &mut Session, query: u64, limit: usize, log: &impl Fn(&str)) -> Result<Vec<HistoryItem>, String> {
+fn read_history_pages(s: &mut Session, query: u64, limit: usize, zone: Option<(&str, &str)>, log: &impl Fn(&str)) -> Result<Vec<HistoryItem>, String> {
     s.pump_until(Duration::from_secs(6), |s| {
         s.graph.objects.get(&query).is_some_and(|q| matches!(q.field("Count"), Some(Val::Int(_))))
     })?;
@@ -1839,7 +1866,32 @@ fn read_history_pages(s: &mut Session, query: u64, limit: usize, log: &impl Fn(&
     let mut seen = std::collections::HashSet::new();
     let mut items = Vec::new();
     let mut first_logged = false;
+    // EXPERIMENTELL: Zone des Abspielvorgangs (Verweis auf ein Zone-Objekt oder Zonenname)
+    let zone_oid = zone.and_then(|(hex, _)| s.zone_obj(hex)).map(|(o, _)| o);
+    let zone_name = zone.map(|(_, n)| n.trim().to_lowercase());
+    let (mut kept, mut dropped, mut unknown) = (0, 0, 0);
     for (_, p) in s.graph.find_type("HistoryPlay") {
+        if zone.is_some() {
+            if !first_logged {
+                log(&format!("EXPERIMENTELL Verlauf, Abspielvorgang: {}", describe(p)));
+            }
+            let by_ref = p.fields.values().find_map(|v| {
+                let r = val_ref(Some(v))?;
+                s.graph.objects.get(&r).filter(|o| o.type_name.ends_with(".Zone")).map(|_| Some(r) == zone_oid)
+            });
+            let by_name = p.fields.iter().find_map(|(k, v)| match v {
+                Val::Str(n) if k.to_lowercase().contains("zone") => zone_name.as_ref().map(|z| n.trim().to_lowercase() == *z),
+                _ => None,
+            });
+            match by_ref.or(by_name) {
+                Some(true) => kept += 1,
+                Some(false) => {
+                    dropped += 1;
+                    continue;
+                }
+                None => unknown += 1,
+            }
+        }
         let Some(id) = history_identity(p.field("HistoryPlayId")) else { continue };
         let Some(time) = val_int(p.field("Time")) else { continue };
         let Some(t) = val_ref(p.field("Track")).and_then(|t| s.graph.objects.get(&t)) else { continue };
@@ -1863,6 +1915,9 @@ fn read_history_pages(s: &mut Session, query: u64, limit: usize, log: &impl Fn(&
             rating: None,
             queue_pos: None,
         });
+    }
+    if zone.is_some() {
+        log(&format!("EXPERIMENTELL Verlauf nach Zone: {kept} passend, {dropped} andere Zone, {unknown} ohne Zonenangabe"));
     }
     items.sort_by(|a, b| b.played_at.cmp(&a.played_at));
     items.truncate(limit);

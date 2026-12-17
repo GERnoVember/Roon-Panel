@@ -154,9 +154,9 @@ async fn run(notify: Notify, mut req_rx: UnboundedReceiver<Req>, state_path: Pat
                         let msg = match (req, addr) {
                             (Req::History(n), Some((host, id))) => Msg::History(crate::internal::read_history(&host, &id, n, log)),
                             (Req::History(_), None) => Msg::History(Err("Roon Core noch nicht gefunden".to_string())),
-                            (Req::QueuePlayed(zone, _), None) => Msg::ZoneQueue(zone, Err("Roon Core noch nicht gefunden".to_string())),
-                            (Req::QueuePlayed(zone, n), Some((host, id))) => {
-                                let r = crate::internal::read_queue_played(&host, &id, &zone, n, log);
+                            (Req::QueuePlayed(zone, _, _), None) => Msg::ZoneQueue(zone, Err("Roon Core noch nicht gefunden".to_string())),
+                            (Req::QueuePlayed(zone, name, n), Some((host, id))) => {
+                                let r = crate::internal::read_queue_played(&host, &id, &zone, &name, n, log);
                                 Msg::ZoneQueue(zone, r)
                             }
                             (Req::JumpQueue { zone, pos, expect }, Some((host, id))) => {

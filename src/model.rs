@@ -127,7 +127,7 @@ pub enum Req {
     /// Die letzten gespielten Titel aus Roons Verlauf lesen (mit Bewertung)
     History(usize),
     /// EXPERIMENTELL: gespielte Titel aus der Wiedergabeliste der Zone (statt Verlauf)
-    QueuePlayed(String, usize),
+    QueuePlayed(String, String, usize),
     /// EXPERIMENTELL: direkt zu einem Titel der Wiedergabeliste springen
     JumpQueue { zone: String, pos: (usize, usize), expect: crate::internal::Expect },
     /// Bewertung eines Titels aus dem Verlauf setzen (halbe Sterne 1..=10, None = entfernen)
