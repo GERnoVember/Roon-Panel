@@ -1680,6 +1680,8 @@ const VIRTUAL_QUERY_PARAMS: (&str, &[(&str, u32)]) = ("Sooloos.Broker.Api.Virtua
     ("object Sooloos.Broker.Api.VirtualQueryParameters::CopySelectionState", 23),
 ]);
 const HISTORY_PAGE: u32 = 50;
+/// Abspielvorgänge unter dieser Dauer (Sekunden) gelten als übersprungen
+const MIN_SECONDS_PLAYED: i64 = 5;
 
 /// Ein gespielter Titel aus Roons Verlauf
 #[derive(Clone, Debug)]
@@ -1895,6 +1897,10 @@ fn read_history_pages(s: &mut Session, query: u64, limit: usize, zone: Option<(&
         }
         let Some(id) = history_identity(p.field("HistoryPlayId")) else { continue };
         let Some(time) = val_int(p.field("Time")) else { continue };
+        // Nur kurz angespielte Titel (übersprungen, beim Zurückspringen durchlaufen) weglassen
+        if val_int(p.field("SecondsPlayed")).is_some_and(|sec| sec < MIN_SECONDS_PLAYED) {
+            continue;
+        }
         let Some(t) = val_ref(p.field("Track")).and_then(|t| s.graph.objects.get(&t)) else { continue };
         let Some(title) = t.str_field("Title") else { continue };
         if !first_logged {
@@ -1921,6 +1927,15 @@ fn read_history_pages(s: &mut Session, query: u64, limit: usize, zone: Option<(&
         log(&format!("EXPERIMENTELL Verlauf nach Zone: {kept} passend, {dropped} andere Zone, {unknown} ohne Zonenangabe"));
     }
     items.sort_by(|a, b| b.played_at.cmp(&a.played_at));
+    // Jeden Titel nur einmal (der letzte Abspielvorgang zählt)
+    let mut seen_tracks = std::collections::HashSet::new();
+    items.retain(|it| {
+        let key = match it.library_id {
+            Some(id) => format!("l:{id}"),
+            None => format!("t:{}:{:?}", it.title.trim().to_lowercase(), it.length.map(|l| l.round() as i64)),
+        };
+        seen_tracks.insert(key)
+    });
     items.truncate(limit);
     Ok(items)
 }
