@@ -1485,6 +1485,9 @@ fn apply_rating(s: &mut Session, library: u64, profile: u64, target: u64, title:
 // z. B. ein Album) und seine Titel; gesprungen über Queue::PlayFromHere(TransportTrack).
 // Andere Queue-Methoden (RemoveAll, RemoveItems, MoveItems, …) werden NIE aufgerufen.
 
+const SIG_QUEUE_GET_ITEMS: &str = "Sooloos.Broker.Api.Queue::GetItems(Base.ResultCallback<System.Collections.Generic.IList<Sooloos.Broker.Api.TransportItem>>)";
+/// So viele weitere Einträge werden höchstens aufgeklappt
+const MAX_OTHER_ITEMS: usize = 6;
 const SIG_QUEUE_PLAY_FROM_HERE_TRACK: &str = "Sooloos.Broker.Api.Queue::PlayFromHere(Sooloos.Broker.Api.TransportTrack)";
 
 /// Ein Titel der Wiedergabeliste: (Eintrag, Titel), TransportTrack-Objekt, Titelobjekt, läuft gerade
@@ -1529,11 +1532,24 @@ impl Session {
             }
         }
         let item = val_ref(zone.field("NowPlaying")).ok_or("kein laufender Eintrag")?;
+        let out = self.item_tracks(item, log, verbose)?;
+        if verbose {
+            let cur = out.iter().position(|q| q.current);
+            log(&format!("EXPERIMENTELL laufender Eintrag: {} Titel, laufender an Position {cur:?}", out.len()));
+        }
+        Ok((queue, out))
+    }
+}
+
+impl Session {
+    /// Titel eines Eintrags der Wiedergabeliste; Position = (TransportItemId, Index im Eintrag)
+    fn item_tracks(&mut self, item: u64, log: &impl Fn(&str), verbose: bool) -> Result<Vec<QTrack>, String> {
         self.pump_until(Duration::from_secs(4), |s| s.graph.objects.get(&item).is_some_and(|o| o.populated))?;
         let io = self.graph.objects.get(&item).cloned().ok_or("Eintrag fehlt")?;
         if verbose {
-            log(&format!("EXPERIMENTELL laufender Eintrag ({}): {}", io.type_name, describe(&io)));
+            log(&format!("EXPERIMENTELL Eintrag ({}): {}", io.type_name, describe(&io)));
         }
+        let item_id = val_int(io.field("TransportItemId")).unwrap_or(0).max(0) as usize;
         let list = val_ref(io.field("Tracks")).ok_or("Eintrag ohne Titelliste")?;
         self.pump_until(Duration::from_secs(4), |s| s.graph.objects.get(&list).is_some_and(|o| o.populated))?;
         let tts: Vec<u64> = self.list_items(list).iter().filter_map(|v| val_ref(Some(v))).collect();
@@ -1552,13 +1568,50 @@ impl Session {
             }
             let Some(track) = val_ref(to.field("Track")) else { continue };
             let current = matches!(to.field("IsCurrent"), Some(Val::Bool(true)));
-            out.push(QTrack { pos: (0, ti), transport: *tt, track, current });
+            out.push(QTrack { pos: (item_id, ti), transport: *tt, track, current });
         }
+        Ok(out)
+    }
+
+    /// Weitere Einträge der Wiedergabeliste als Objekte holen (Queue::GetItems, nur lesend).
+    /// Liefert (Objekt, TransportItemId) aller Einträge, die der Core danach geschickt hat.
+    fn other_items(&mut self, queue: u64, log: &impl Fn(&str), verbose: bool) -> Vec<(u64, usize)> {
+        match self.call(queue, SIG_QUEUE_GET_ITEMS, &[]) {
+            Ok(res) if res.ok() => {
+                let ret = self.decode_return(&res.payload);
+                if verbose {
+                    let what = match &ret {
+                        Some(Val::Ref(o)) => format!("Objekt #{o} {:?}", self.graph.objects.get(o).map(|x| (x.type_name.clone(), x.populated))),
+                        Some(Val::List(c, items)) => format!("Liste {c}/{} Einträge", items.len()),
+                        other => format!("{other:?}"),
+                    };
+                    log(&format!("EXPERIMENTELL Queue::GetItems → {what}"));
+                }
+                if let Some(Val::Ref(o)) = ret {
+                    let _ = self.pump_until(Duration::from_secs(2), |s| s.graph.objects.get(&o).is_some_and(|x| x.populated));
+                    if verbose {
+                        if let Some(x) = self.graph.objects.get(&o) {
+                            log(&format!("EXPERIMENTELL   Liste: {} {}", x.type_name, describe(x)));
+                        }
+                    }
+                } else {
+                    let _ = self.pump_until(Duration::from_millis(800), |_| false);
+                }
+            }
+            Ok(res) => log(&format!("EXPERIMENTELL Queue::GetItems: {}", res.status)),
+            Err(e) => log(&format!("EXPERIMENTELL Queue::GetItems: {e}")),
+        }
+        let items: Vec<(u64, usize)> = self
+            .graph
+            .find_type("TransportItem")
+            .iter()
+            .filter_map(|(o, x)| val_int(x.field("TransportItemId")).map(|id| (*o, id.max(0) as usize)))
+            .collect();
         if verbose {
-            let cur = out.iter().position(|q| q.current);
-            log(&format!("EXPERIMENTELL laufender Eintrag: {} Titel, laufender an Position {cur:?}", out.len()));
+            let ids: Vec<usize> = items.iter().map(|x| x.1).take(12).collect();
+            log(&format!("EXPERIMENTELL Einträge im Objektgraph: {} (IDs {ids:?} …)", items.len()));
         }
-        Ok((queue, out))
+        items
     }
 }
 
@@ -1571,6 +1624,8 @@ pub struct ZoneQueue {
     pub current: Option<HistoryItem>,
     /// nach dem laufenden Titel, in Reihenfolge
     pub upcoming: Vec<HistoryItem>,
+    /// Titel weiterer Einträge (TransportItemId → Titel), soweit der Core sie geliefert hat
+    pub items: Vec<(usize, Vec<HistoryItem>)>,
 }
 
 fn qitem(s: &Session, q: &QTrack) -> Option<HistoryItem> {
@@ -1597,7 +1652,7 @@ pub fn read_queue_played(host: &str, core_id: &str, zone_hex: &str, zone_name: &
     s.get_root()?;
     s.pump_until(Duration::from_secs(12), |s| !s.graph.find_type("Library").is_empty())?;
     let library = s.graph.find_type("Library").first().map(|x| x.0).ok_or("keine Library")?;
-    let (_, tracks) = s.queue_tracks(zone_hex, &log, true)?;
+    let (queue, tracks) = s.queue_tracks(zone_hex, &log, true)?;
     let Some(cur) = tracks.iter().position(|q| q.current) else {
         return Err("laufender Titel nicht im laufenden Eintrag gefunden".into());
     };
@@ -1605,7 +1660,20 @@ pub fn read_queue_played(host: &str, core_id: &str, zone_hex: &str, zone_name: &
         played: tracks[..cur].iter().rev().take(limit).filter_map(|q| qitem(&s, q)).collect(),
         current: qitem(&s, &tracks[cur]),
         upcoming: tracks[cur + 1..].iter().filter_map(|q| qitem(&s, q)).collect(),
+        items: Vec::new(),
     };
+    // Weitere Einträge (für „Zeige Sätze“): nur, wenn der Core sie als Objekte liefert
+    let cur_id = tracks.first().map(|q| q.pos.0).unwrap_or(0);
+    let others = s.other_items(queue, &log, true);
+    for (oid, id) in others.into_iter().filter(|(_, id)| *id != cur_id).take(MAX_OTHER_ITEMS) {
+        match s.item_tracks(oid, &log, false) {
+            Ok(ts) => {
+                let its: Vec<HistoryItem> = ts.iter().filter_map(|q| qitem(&s, q)).collect();
+                zq.items.push((id, its));
+            }
+            Err(e) => log(&format!("EXPERIMENTELL Eintrag {id}: {e}")),
+        }
+    }
     // Bewertungen für alle Titel des laufenden Eintrags (gespielt, laufend, kommend)
     for it in zq.played.iter_mut().chain(zq.current.iter_mut()).chain(zq.upcoming.iter_mut()) {
         let Some(lib_id) = it.library_id else {
@@ -1647,7 +1715,13 @@ pub fn read_queue_played(host: &str, core_id: &str, zone_hex: &str, zone_name: &
 pub fn jump_queue(host: &str, core_id: &str, zone_hex: &str, pos: (usize, usize), expect: &Expect, log: impl Fn(&str) + Send + Clone + 'static) -> Result<bool, String> {
     let mut s = Session::connect(host, core_id, Box::new(log.clone()))?;
     s.get_root()?;
-    let (queue, tracks) = s.queue_tracks(zone_hex, &log, false)?;
+    let (queue, mut tracks) = s.queue_tracks(zone_hex, &log, false)?;
+    if !tracks.iter().any(|q| q.pos == pos) {
+        // anderer Eintrag der Wiedergabeliste
+        if let Some((oid, _)) = s.other_items(queue, &log, false).into_iter().find(|(_, id)| *id == pos.0) {
+            tracks = s.item_tracks(oid, &log, false)?;
+        }
+    }
     let Some(q) = tracks.iter().find(|q| q.pos == pos) else {
         return Err("Position nicht mehr in der Wiedergabeliste".into());
     };

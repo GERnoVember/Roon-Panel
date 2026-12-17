@@ -567,6 +567,8 @@ enum Cmd {
 enum PanelCmd {
     Monitor(Option<String>),
     Play(String, u64),
+    /// EXPERIMENTELL: zu einem Titel eines weiteren Eintrags springen
+    QueueJump(String, (usize, usize), String, Option<f64>),
     DemoJump(u64),
     Zone(Option<String>),
 }
@@ -1656,8 +1658,23 @@ impl App {
                     hist_index.push(Some(base + j));
                 }
                 let rest: Vec<QueueEntry> = items.into_iter().skip(1).collect();
-                detail = format!("{} Titel", self.rated_extra.len().saturating_sub(1) + rest.len());
+                let mut count = self.rated_extra.len().saturating_sub(1);
                 for it in rest {
+                    // EXPERIMENTELL: Eintrag aufgeklappt („Zeige Sätze“), wenn der Core seine Titel geliefert hat
+                    if let Some((_, tracks)) = zq.items.iter().find(|(id, _)| *id as u64 == it.id) {
+                        for t in tracks {
+                            let mut text = t.title.clone();
+                            if !t.artist.is_empty() {
+                                text += &format!(" – {}", t.artist);
+                            }
+                            rows.push(ListRow { text, detail: t.length.map(fmt_time).unwrap_or_default(), marked: false, enabled: true, rating: None, dim: false });
+                            actions.push(t.queue_pos.map(|p| PanelCmd::QueueJump(zone.clone(), p, t.title.clone(), t.length)));
+                            hist_index.push(None);
+                        }
+                        count += tracks.len();
+                        continue;
+                    }
+                    count += 1;
                     let mut text = it.title.clone();
                     if !it.artist.is_empty() {
                         text += &format!(" – {}", it.artist);
@@ -1666,6 +1683,7 @@ impl App {
                     actions.push(Some(PanelCmd::Play(zone.clone(), it.id)));
                     hist_index.push(None);
                 }
+                detail = format!("{count} Titel");
                 None
             }
             (_, r) => Some(r),
@@ -2445,6 +2463,10 @@ impl App {
             }
             PanelCmd::Play(zone, id) => {
                 let _ = self.req_tx.send(Req::PlayFromHere(zone, id));
+            }
+            PanelCmd::QueueJump(zone, pos, title, length) => {
+                log(&format!("EXPERIMENTELL direkter Sprung zu „{title}“ {pos:?}"));
+                let _ = self.req_tx.send(Req::JumpQueue { zone, pos, expect: Expect { title, length } });
             }
             PanelCmd::DemoJump(id) => {
                 if let Some(d) = self.demo.as_mut() {
