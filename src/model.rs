@@ -126,6 +126,10 @@ pub enum Req {
     SetRating { zone: String, key: String, expect: crate::internal::Expect, stars: Option<u8> },
     /// Die letzten gespielten Titel aus Roons Verlauf lesen (mit Bewertung)
     History(usize),
+    /// EXPERIMENTELL: gespielte Titel aus der Wiedergabeliste der Zone (statt Verlauf)
+    QueuePlayed(String, usize),
+    /// EXPERIMENTELL: direkt zu einem Titel der Wiedergabeliste springen
+    JumpQueue { zone: String, pos: (usize, usize), expect: crate::internal::Expect },
     /// Bewertung eines Titels aus dem Verlauf setzen (halbe Sterne 1..=10, None = entfernen)
     SetHistoryRating { library_id: i64, expect: crate::internal::Expect, stars: Option<u8> },
     /// Wiedergabeliste einer Zone abrufen
@@ -159,4 +163,6 @@ pub enum Msg {
     History(Result<Vec<crate::internal::HistoryItem>, String>),
     /// Bewertung eines Verlaufs-Titels (Bibliotheks-ID)
     HistoryRating(i64, Result<crate::internal::RatingState, String>),
+    /// EXPERIMENTELL: Ergebnis eines direkten Sprungs (true = Titel läuft)
+    JumpQueue(crate::internal::Expect, Result<bool, String>),
 }

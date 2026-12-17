@@ -1120,6 +1120,12 @@ impl App {
                 }
             }
             Msg::HistoryRating(lib_id, res) => self.on_history_rating(lib_id, res),
+            Msg::JumpQueue(expect, res) => {
+                if !matches!(res, Ok(true)) {
+                    log("EXPERIMENTELL direkter Sprung nicht gelungen – versuche es Schritt für Schritt");
+                    self.start_jump(&expect.title, expect.length);
+                }
+            }
             Msg::Cover(key, img) => {
                 self.pending.remove(&key);
                 self.covers.insert(key.clone(), img);
@@ -1513,10 +1519,12 @@ impl App {
             self.on_queue(Ok(q));
             return;
         }
-        // Verlauf bei jedem Öffnen neu lesen (internes Protokoll, nur lesend)
+        // EXPERIMENTELL: gespielte Titel aus der Wiedergabeliste der Zone (nur noch erreichbare)
         self.history = None;
         self.history_err = None;
-        let _ = self.req_tx.send(Req::History(HISTORY_ROWS));
+        if let Some(z) = self.current.clone() {
+            let _ = self.req_tx.send(Req::QueuePlayed(z, HISTORY_ROWS));
+        }
         match self.current.clone() {
             Some(zone) => {
                 self.queue_for = Some(zone.clone());
@@ -2304,7 +2312,15 @@ impl App {
                 self.rate_history(hidx, k);
             } else if let Some(it) = self.history.as_ref().and_then(|h| h.get(hidx)).cloned() {
                 self.close_drawer();
-                self.start_jump(&it.title, it.length);
+                match (it.queue_pos, self.queue_for.clone()) {
+                    // EXPERIMENTELL: direkter Sprung; klappt er nicht, Schritt für Schritt
+                    (Some(pos), Some(zone)) if self.demo.is_none() => {
+                        log(&format!("EXPERIMENTELL direkter Sprung zu „{}“ {pos:?}", it.title));
+                        let expect = Expect { title: it.title.clone(), length: it.length };
+                        let _ = self.req_tx.send(Req::JumpQueue { zone, pos, expect });
+                    }
+                    _ => self.start_jump(&it.title, it.length),
+                }
             }
             return;
         }

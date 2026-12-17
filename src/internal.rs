@@ -1479,6 +1479,191 @@ fn apply_rating(s: &mut Session, library: u64, profile: u64, target: u64, title:
     Ok(RatingState::Rated(after))
 }
 
+// ---------------------------------------------------------------- EXPERIMENTELL: Wiedergabeliste der Zone
+//
+// Nicht dokumentiert, am echten Core noch nicht erprobt. Gelesen wird über Queue::GetItems,
+// gesprungen über Queue::PlayFromHere(TransportTrack). Andere Queue-Methoden (RemoveAll,
+// RemoveItems, MoveItems, …) werden NIE aufgerufen.
+
+const SIG_QUEUE_GET_ITEMS: &str = "Sooloos.Broker.Api.Queue::GetItems(Base.ResultCallback<System.Collections.Generic.IList<Sooloos.Broker.Api.TransportItem>>)";
+const SIG_QUEUE_PLAY_FROM_HERE_TRACK: &str = "Sooloos.Broker.Api.Queue::PlayFromHere(Sooloos.Broker.Api.TransportTrack)";
+
+/// Ein Titel der Wiedergabeliste: (Eintrag, Titel), TransportTrack-Objekt, Titelobjekt, läuft gerade
+struct QTrack {
+    pos: (usize, usize),
+    transport: u64,
+    track: u64,
+    current: bool,
+}
+
+impl Session {
+    fn zone_obj(&self, zone_hex: &str) -> Option<(u64, Obj)> {
+        self.graph
+            .find_type("Zone")
+            .into_iter()
+            .find(|(_, z)| matches!(z.field("ZoneId"), Some(Val::Bytes(b)) if hex(b) == zone_hex.to_ascii_lowercase()))
+            .map(|(o, z)| (o, z.clone()))
+    }
+
+    /// Queue-Objekt der Zone finden (Feldname unbekannt: erst „Queue“, sonst jedes Feld, das auf eine Queue zeigt)
+    fn zone_queue(&self, zone: &Obj) -> Option<u64> {
+        if let Some(q) = val_ref(zone.field("Queue")) {
+            return Some(q);
+        }
+        zone.fields.values().find_map(|v| {
+            let r = val_ref(Some(v))?;
+            self.graph.objects.get(&r).filter(|o| o.type_name.ends_with(".Queue") || o.type_name == "Queue").map(|_| r)
+        })
+    }
+
+    /// Alle Titel der Wiedergabeliste in Reihenfolge lesen (nur lesend)
+    fn queue_tracks(&mut self, zone_hex: &str, log: &impl Fn(&str), verbose: bool) -> Result<(u64, Vec<QTrack>), String> {
+        if !self.pump_until(Duration::from_secs(8), |s| s.zone_obj(zone_hex).is_some_and(|(_, z)| z.populated))? {
+            return Err("Zone nicht gefunden".into());
+        }
+        let (_, zone) = self.zone_obj(zone_hex).expect("geprüft");
+        if verbose {
+            log(&format!("EXPERIMENTELL Zone: {}", describe(&zone)));
+        }
+        let queue = match self.zone_queue(&zone) {
+            Some(q) => q,
+            None => {
+                let qs: Vec<String> = self.graph.find_type("Queue").iter().map(|(o, q)| format!("#{o} {}", describe(q))).collect();
+                log(&format!("EXPERIMENTELL keine Queue an der Zone; Queue-Objekte: {qs:?}"));
+                return Err("Wiedergabeliste der Zone nicht gefunden".into());
+            }
+        };
+        self.pump_until(Duration::from_secs(4), |s| s.graph.objects.get(&queue).is_some_and(|o| o.populated))?;
+        if verbose {
+            if let Some(q) = self.graph.objects.get(&queue) {
+                log(&format!("EXPERIMENTELL Queue #{queue} ({}): {}", q.type_name, describe(q)));
+            }
+        }
+        let res = self.call(queue, SIG_QUEUE_GET_ITEMS, &[])?;
+        if !res.ok() {
+            return Err(format!("Queue::GetItems: {}", res.status));
+        }
+        let items: Vec<u64> = match self.decode_return(&res.payload) {
+            Some(Val::Ref(oid)) => {
+                self.pump_until(Duration::from_secs(5), |s| s.graph.objects.get(&oid).is_some_and(|o| o.populated))?;
+                self.list_items(oid).iter().filter_map(|v| val_ref(Some(v))).collect()
+            }
+            Some(Val::List(_, items)) => items.iter().filter_map(|v| val_ref(Some(v))).collect(),
+            other => return Err(format!("Queue::GetItems: unerwartete Rückgabe {other:?}")),
+        };
+        if verbose {
+            log(&format!("EXPERIMENTELL Queue::GetItems: {} Einträge", items.len()));
+        }
+        self.pump_until(Duration::from_secs(5), |s| items.iter().all(|i| s.graph.objects.get(i).is_some_and(|o| o.populated)))?;
+        let mut out = Vec::new();
+        for (ii, item) in items.iter().enumerate() {
+            let Some(io) = self.graph.objects.get(item).cloned() else { continue };
+            if verbose && ii < 6 {
+                log(&format!("EXPERIMENTELL Eintrag {ii} ({}): {}", io.type_name, describe(&io)));
+            }
+            let Some(list) = val_ref(io.field("Tracks")) else { continue };
+            self.pump_until(Duration::from_secs(4), |s| s.graph.objects.get(&list).is_some_and(|o| o.populated))?;
+            let tts: Vec<u64> = self.list_items(list).iter().filter_map(|v| val_ref(Some(v))).collect();
+            self.pump_until(Duration::from_secs(4), |s| {
+                tts.iter().all(|t| {
+                    let tt = s.graph.objects.get(t);
+                    let tr = tt.and_then(|x| val_ref(x.field("Track"))).and_then(|r| s.graph.objects.get(&r));
+                    tt.is_some_and(|x| x.populated) && tr.is_some_and(|x| x.populated)
+                })
+            })?;
+            for (ti, tt) in tts.iter().enumerate() {
+                let Some(to) = self.graph.objects.get(tt) else { continue };
+                if verbose && ii < 3 && ti < 3 {
+                    log(&format!("EXPERIMENTELL   Titel {ii}/{ti} ({}): {}", to.type_name, describe(to)));
+                }
+                let Some(track) = val_ref(to.field("Track")) else { continue };
+                let current = matches!(to.field("IsCurrent"), Some(Val::Bool(true)));
+                out.push(QTrack { pos: (ii, ti), transport: *tt, track, current });
+            }
+        }
+        if verbose {
+            let cur = out.iter().position(|q| q.current);
+            log(&format!("EXPERIMENTELL Wiedergabeliste: {} Titel, laufender an Position {cur:?}", out.len()));
+        }
+        Ok((queue, out))
+    }
+}
+
+/// EXPERIMENTELL: Titel der Wiedergabeliste vor dem laufenden (neueste zuerst, höchstens `limit`), mit Bewertung.
+/// Nur lesend.
+pub fn read_queue_played(host: &str, core_id: &str, zone_hex: &str, limit: usize, log: impl Fn(&str) + Send + Clone + 'static) -> Result<Vec<HistoryItem>, String> {
+    let mut s = Session::connect(host, core_id, Box::new(log.clone()))?;
+    s.get_root()?;
+    s.pump_until(Duration::from_secs(12), |s| !s.graph.find_type("Library").is_empty())?;
+    let library = s.graph.find_type("Library").first().map(|x| x.0).ok_or("keine Library")?;
+    let (_, tracks) = s.queue_tracks(zone_hex, &log, true)?;
+    let Some(cur) = tracks.iter().position(|q| q.current) else {
+        return Err("laufender Titel nicht in der Wiedergabeliste gefunden".into());
+    };
+    let mut items = Vec::new();
+    for q in tracks[..cur].iter().rev().take(limit) {
+        let Some(t) = s.graph.objects.get(&q.track).cloned() else { continue };
+        let album = val_ref(t.field("Album")).and_then(|a| s.graph.objects.get(&a)).cloned();
+        let artist = t
+            .str_field("PerformedBy")
+            .or_else(|| album.as_ref().and_then(|a| a.str_field("PerformedBy")))
+            .unwrap_or("")
+            .to_string();
+        items.push(HistoryItem {
+            id: format!("q:{}:{}", q.pos.0, q.pos.1),
+            played_at: 0,
+            title: t.str_field("Title").unwrap_or("?").to_string(),
+            artist,
+            album: album.as_ref().and_then(|a| a.str_field("Title")).unwrap_or("").to_string(),
+            length: val_int(t.field("LengthSeconds")).map(|l| l as f64).or_else(|| match t.field("Length") {
+                Some(Val::Num(n)) => Some(*n),
+                _ => None,
+            }),
+            library_id: library_id_of(&t),
+            rating: None,
+            queue_pos: Some(q.pos),
+        });
+    }
+    for it in items.iter_mut() {
+        let Some(lib_id) = it.library_id else {
+            it.rating = Some(RatingState::NotInLibrary);
+            continue;
+        };
+        match s.library_track(library, lib_id).and_then(|t| s.track_tags(t)) {
+            Ok(tags) => it.rating = Some(RatingState::Rated(rating_of(&tags))),
+            Err(e) => log(&format!("intern: Wiedergabeliste, Bewertung „{}“: {e}", it.title)),
+        }
+    }
+    log(&format!("EXPERIMENTELL: {} gespielte Titel in der Wiedergabeliste", items.len()));
+    Ok(items)
+}
+
+/// EXPERIMENTELL: direkt zu einem Titel der Wiedergabeliste springen (Queue::PlayFromHere).
+/// Prüft vorher Titel und Länge an dieser Position. Ok(true) = danach läuft der Titel.
+pub fn jump_queue(host: &str, core_id: &str, zone_hex: &str, pos: (usize, usize), expect: &Expect, log: impl Fn(&str) + Send + Clone + 'static) -> Result<bool, String> {
+    let mut s = Session::connect(host, core_id, Box::new(log.clone()))?;
+    s.get_root()?;
+    let (queue, tracks) = s.queue_tracks(zone_hex, &log, false)?;
+    let Some(q) = tracks.iter().find(|q| q.pos == pos) else {
+        return Err("Position nicht mehr in der Wiedergabeliste".into());
+    };
+    let t = s.graph.objects.get(&q.track).cloned().ok_or("Titelobjekt fehlt")?;
+    if !same_track(&t, expect) {
+        log(&format!("EXPERIMENTELL Sprung: an {pos:?} steht {:?} statt {:?} – nichts getan", t.str_field("Title"), expect.title));
+        return Err("Wiedergabeliste hat sich geändert".into());
+    }
+    let mut args = Vec::new();
+    write_flex_long(&mut args, q.transport);
+    log(&format!("EXPERIMENTELL Queue::PlayFromHere(TransportTrack #{}) für „{}“", q.transport, expect.title));
+    s.call_noreply(queue, SIG_QUEUE_PLAY_FROM_HERE_TRACK, &args)?;
+    // Prüfen, ob der Titel jetzt läuft
+    let ok = s.pump_until(Duration::from_secs(4), |s| {
+        s.now_track(zone_hex).is_some_and(|n| s.graph.objects.get(&n.oid).is_some_and(|o| same_track(o, expect)))
+    })?;
+    log(&format!("EXPERIMENTELL Sprung: {}", if ok { "läuft" } else { "Titel läuft danach nicht" }));
+    Ok(ok)
+}
+
 // ---------------------------------------------------------------- Wiedergabeverlauf
 
 const SIG_VIRTUAL_HISTORY: &str = "Sooloos.Broker.Api.Library::VirtualHistoryQuery(System.Sooid, Sooloos.Broker.Api.HistoryQueryCriteria, Sooloos.Broker.Api.VirtualQueryParameters, Base.ResultCallback<Sooloos.Broker.Api.VirtualHistoryPlayQuery>)";
@@ -1507,6 +1692,9 @@ pub struct HistoryItem {
     pub library_id: Option<i64>,
     /// Bewertung; None = konnte nicht gelesen werden
     pub rating: Option<RatingState>,
+    /// EXPERIMENTELL: Position in Roons Wiedergabeliste der Zone (Eintrag, Titel) – nur bei
+    /// Titeln, die noch in der Wiedergabeliste stehen; erlaubt den direkten Sprung dorthin
+    pub queue_pos: Option<(usize, usize)>,
 }
 
 impl Session {
@@ -1691,6 +1879,7 @@ fn read_history_pages(s: &mut Session, query: u64, limit: usize, log: &impl Fn(&
             length: val_int(t.field("LengthSeconds")).map(|l| l as f64),
             library_id: library_id_of(t),
             rating: None,
+            queue_pos: None,
         });
     }
     items.sort_by(|a, b| b.played_at.cmp(&a.played_at));

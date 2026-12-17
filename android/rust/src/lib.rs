@@ -208,6 +208,8 @@ fn dispatch(m: Msg) {
             )?;
             Ok(())
         }),
+        // Nur in der experimentellen Windows-Fassung benutzt
+        Msg::JumpQueue(..) => {}
         Msg::Rating(key, res) => call(move |env, obj| {
             let k = jstr(env, &key)?;
             let (stars, e) = match &res {
