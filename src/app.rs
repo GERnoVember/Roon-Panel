@@ -567,8 +567,6 @@ enum Cmd {
 enum PanelCmd {
     Monitor(Option<String>),
     Play(String, u64),
-    /// EXPERIMENTELL: zu einem Titel des laufenden Eintrags springen
-    QueueJump(String, (usize, usize), String, Option<f64>),
     DemoJump(u64),
     Zone(Option<String>),
 }
@@ -593,6 +591,8 @@ struct App {
     jump: Option<Jump>,
     /// EXPERIMENTELL: laufender Eintrag der Wiedergabeliste (gespielte/kommende Titel)
     zone_q: Option<ZoneQueue>,
+    /// EXPERIMENTELL: laufender und kommende Titel mit Bewertung (Index in der Liste = history.len() + i)
+    rated_extra: Vec<HistoryItem>,
     /// Bewertung des angezeigten Titels
     rating_view: RatingView,
     rating_read: Option<Instant>,
@@ -1130,12 +1130,14 @@ impl App {
                         Ok(zq) => {
                             self.history = Some(zq.played.clone());
                             self.history_err = None;
+                            self.rated_extra = zq.current.iter().chain(zq.upcoming.iter()).cloned().collect();
                             self.zone_q = Some(zq);
                         }
                         Err(e) => {
                             self.history = Some(Vec::new());
                             self.history_err = Some(e);
                             self.zone_q = None;
+                            self.rated_extra.clear();
                         }
                     }
                     if self.dr.open && self.dr.kind == DrawerKind::Queue {
@@ -1636,26 +1638,25 @@ impl App {
         // danach die weiteren Einträge der offiziellen Wiedergabeliste (ohne ihren ersten = laufenden Eintrag)
         let res = match (&self.zone_q, res) {
             (Some(zq), Ok(items)) if zq.current.is_some() && !demo => {
-                if let Some(c) = &zq.current {
-                    let mut text = c.title.clone();
-                    if !c.artist.is_empty() {
-                        text += &format!(" – {}", c.artist);
-                    }
-                    rows.push(ListRow { text, detail: c.length.map(fmt_time).unwrap_or_default(), marked: true, enabled: true, rating: None, dim: false });
-                    actions.push(None);
-                    hist_index.push(None);
-                }
-                for u in &zq.upcoming {
+                // Laufender und kommende Titel des Eintrags, mit Sternen
+                let base = self.history.as_ref().map(|h| h.len()).unwrap_or(0);
+                for (j, u) in self.rated_extra.iter().enumerate() {
                     let mut text = u.title.clone();
                     if !u.artist.is_empty() {
                         text += &format!(" – {}", u.artist);
                     }
-                    rows.push(ListRow { text, detail: u.length.map(fmt_time).unwrap_or_default(), marked: false, enabled: true, rating: None, dim: false });
-                    actions.push(u.queue_pos.map(|p| PanelCmd::QueueJump(zone.clone(), p, u.title.clone(), u.length)));
-                    hist_index.push(None);
+                    let busy = u.library_id.is_some_and(|id| self.history_busy.contains(&id));
+                    let rating = match u.rating {
+                        Some(RatingState::NotInLibrary) => RowRating::NotInLibrary,
+                        Some(RatingState::Rated(r)) => RowRating::Stars(r, busy),
+                        None => RowRating::Unknown,
+                    };
+                    rows.push(ListRow { text, detail: String::new(), marked: j == 0, enabled: true, rating: Some(rating), dim: false });
+                    actions.push(None);
+                    hist_index.push(Some(base + j));
                 }
                 let rest: Vec<QueueEntry> = items.into_iter().skip(1).collect();
-                detail = format!("{} Titel", zq.upcoming.len() + rest.len());
+                detail = format!("{} Titel", self.rated_extra.len().saturating_sub(1) + rest.len());
                 for it in rest {
                     let mut text = it.title.clone();
                     if !it.artist.is_empty() {
@@ -1724,9 +1725,18 @@ impl App {
     }
 
     /// Bewertung eines gespielten Titels setzen (halbe Sterne); Tipp auf den aktuellen Wert entfernt sie
+    /// Eintrag mit Sternen in der Liste: gespielte Titel, danach (EXPERIMENTELL) laufender und kommende
+    fn rated_get(&self, idx: usize) -> Option<&HistoryItem> {
+        let h = self.history.as_deref().unwrap_or(&[]);
+        if idx < h.len() { h.get(idx) } else { self.rated_extra.get(idx - h.len()) }
+    }
+
+    fn rated_all_mut(&mut self) -> impl Iterator<Item = &mut HistoryItem> {
+        self.history.iter_mut().flat_map(|h| h.iter_mut()).chain(self.rated_extra.iter_mut())
+    }
+
     fn rate_history(&mut self, idx: usize, k: u8) {
-        let Some(items) = &self.history else { return };
-        let Some(it) = items.get(idx) else { return };
+        let Some(it) = self.rated_get(idx) else { return };
         let Some(lib_id) = it.library_id else { return }; // nie etwas zur Bibliothek hinzufügen
         let Some(RatingState::Rated(cur)) = it.rating else { return };
         if self.history_busy.contains(&lib_id) {
@@ -1736,10 +1746,8 @@ impl App {
         let expect = Expect { title: it.title.clone(), length: it.length };
         log(&format!("Verlauf: Bewertung „{}“ → {:?}", it.title, new));
         self.history_busy.insert(lib_id);
-        if let Some(items) = self.history.as_mut() {
-            for x in items.iter_mut().filter(|x| x.library_id == Some(lib_id)) {
-                x.rating = Some(RatingState::Rated(new));
-            }
+        for x in self.rated_all_mut().filter(|x| x.library_id == Some(lib_id)) {
+            x.rating = Some(RatingState::Rated(new));
         }
         let _ = self.req_tx.send(Req::SetHistoryRating { library_id: lib_id, expect, stars: new });
         self.build_queue_drawer();
@@ -1883,16 +1891,14 @@ impl App {
     fn sync_history_rating(&mut self, r: Option<u8>) {
         let Some(t) = self.current_entry().and_then(|e| e.z.track.clone()) else { return };
         let mut hit = false;
-        if let Some(items) = self.history.as_mut() {
-            for x in items.iter_mut() {
-                let same_len = match (x.length, t.length) {
-                    (Some(a), Some(b)) => (a - b).abs() <= 1.5,
-                    _ => true,
-                };
-                if matches!(x.rating, Some(RatingState::Rated(_))) && same_len && x.title.trim().eq_ignore_ascii_case(t.title.trim()) {
-                    x.rating = Some(RatingState::Rated(r));
-                    hit = true;
-                }
+        for x in self.rated_all_mut() {
+            let same_len = match (x.length, t.length) {
+                (Some(a), Some(b)) => (a - b).abs() <= 1.5,
+                _ => true,
+            };
+            if matches!(x.rating, Some(RatingState::Rated(_))) && same_len && x.title.trim().eq_ignore_ascii_case(t.title.trim()) {
+                x.rating = Some(RatingState::Rated(r));
+                hit = true;
             }
         }
         if hit && self.dr.open && self.dr.kind == DrawerKind::Queue {
@@ -1903,14 +1909,12 @@ impl App {
     fn on_history_rating(&mut self, lib_id: i64, res: Result<RatingState, String>) {
         self.history_busy.remove(&lib_id);
         let mut title = None;
-        if let Some(items) = self.history.as_mut() {
-            for x in items.iter_mut().filter(|x| x.library_id == Some(lib_id)) {
-                match &res {
-                    Ok(r) => x.rating = Some(*r),
-                    Err(_) => x.rating = None, // Stand unbekannt → „–“
-                }
-                title = Some((x.title.clone(), x.length));
+        for x in self.rated_all_mut().filter(|x| x.library_id == Some(lib_id)) {
+            match &res {
+                Ok(r) => x.rating = Some(*r),
+                Err(_) => x.rating = None, // Stand unbekannt → „–“
             }
+            title = Some((x.title.clone(), x.length));
         }
         if self.dr.open && self.dr.kind == DrawerKind::Queue {
             self.build_queue_drawer();
@@ -2388,7 +2392,10 @@ impl App {
             if let Some(k) = self.dr_star_hit(i, lp) {
                 self.dr.star_hover = None;
                 self.rate_history(hidx, k);
-            } else if let Some(it) = self.history.as_ref().and_then(|h| h.get(hidx)).cloned() {
+            } else if let Some(it) = self.rated_get(hidx).cloned() {
+                if self.dr.rows.get(i).is_some_and(|r| r.marked) {
+                    return; // laufender Titel
+                }
                 self.close_drawer();
                 match (it.queue_pos, self.queue_for.clone()) {
                     // EXPERIMENTELL: direkter Sprung; klappt er nicht, Schritt für Schritt
@@ -2434,10 +2441,6 @@ impl App {
             }
             PanelCmd::Play(zone, id) => {
                 let _ = self.req_tx.send(Req::PlayFromHere(zone, id));
-            }
-            PanelCmd::QueueJump(zone, pos, title, length) => {
-                log(&format!("EXPERIMENTELL direkter Sprung zu „{title}“ {pos:?}"));
-                let _ = self.req_tx.send(Req::JumpQueue { zone, pos, expect: Expect { title, length } });
             }
             PanelCmd::DemoJump(id) => {
                 if let Some(d) = self.demo.as_mut() {
@@ -2983,6 +2986,7 @@ pub fn run() {
             hist_rows_shown: 0,
             jump: None,
             zone_q: None,
+            rated_extra: Vec::new(),
             rating_view: RatingView::Hidden,
             rating_read: None,
             rating_busy: false,

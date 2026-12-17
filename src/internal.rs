@@ -1606,7 +1606,8 @@ pub fn read_queue_played(host: &str, core_id: &str, zone_hex: &str, zone_name: &
         current: qitem(&s, &tracks[cur]),
         upcoming: tracks[cur + 1..].iter().filter_map(|q| qitem(&s, q)).collect(),
     };
-    for it in zq.played.iter_mut() {
+    // Bewertungen für alle Titel des laufenden Eintrags (gespielt, laufend, kommend)
+    for it in zq.played.iter_mut().chain(zq.current.iter_mut()).chain(zq.upcoming.iter_mut()) {
         let Some(lib_id) = it.library_id else {
             it.rating = Some(RatingState::NotInLibrary);
             continue;
