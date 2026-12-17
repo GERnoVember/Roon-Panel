@@ -253,7 +253,16 @@ async fn run(notify: Notify, mut req_rx: UnboundedReceiver<Req>, state_path: Pat
                                     .transport()
                                     .get_queue(&zone, 50)
                                     .await
-                                    .map(|items| items.iter().map(convert_queue_item).collect())
+                                    .map(|items| {
+                                        // Aufbau der Wiedergabeliste ins Log (Fehlersuche: Einträge ganzer Alben)
+                                        let head: Vec<String> = items
+                                            .iter()
+                                            .take(4)
+                                            .map(|i| format!("#{} {:?} {:?}s", i.queue_item_id, i.one_line.line1, i.length))
+                                            .collect();
+                                        crate::log::log(&format!("Wiedergabeliste: {} Einträge, erste: {}", items.len(), head.join(" | ")));
+                                        items.iter().map(convert_queue_item).collect()
+                                    })
                                     .map_err(|e| e.to_string()),
                                 None => Err("nicht mit Roon verbunden".into()),
                             };

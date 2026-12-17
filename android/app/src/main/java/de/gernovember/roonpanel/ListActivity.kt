@@ -274,7 +274,14 @@ class ListActivity : Activity() {
             !RoonService.running -> {}
             hist == null -> note(getString(R.string.history_loading))
             Store.historyError != null -> note(getString(R.string.history_unavailable))
-            else -> hist.asReversed().forEach { historyRow(it) }
+            else -> {
+                // Roon trägt den laufenden Titel schon beim Start in den Verlauf ein – nicht doppelt zeigen
+                val t = z?.track
+                val newest = hist.firstOrNull()
+                val skip = t != null && newest != null && newest.title.trim().equals(t.title.trim(), ignoreCase = true) &&
+                    (newest.length == null || t.length == null || kotlin.math.abs(newest.length - t.length) <= 1.5)
+                (if (skip) hist.drop(1) else hist).asReversed().forEach { historyRow(it) }
+            }
         }
         val firstQueueRow = rows.childCount
         if (hist != null && !scrolledToCurrent && q != null) {
