@@ -1486,8 +1486,12 @@ fn apply_rating(s: &mut Session, library: u64, profile: u64, target: u64, title:
 // Andere Queue-Methoden (RemoveAll, RemoveItems, MoveItems, …) werden NIE aufgerufen.
 
 const SIG_QUEUE_GET_ITEMS: &str = "Sooloos.Broker.Api.Queue::GetItems(Base.ResultCallback<System.Collections.Generic.IList<Sooloos.Broker.Api.TransportItem>>)";
-/// So viele weitere Einträge werden höchstens aufgeklappt
-const MAX_OTHER_ITEMS: usize = 6;
+/// So viele kommende Einträge werden höchstens aufgeklappt („Zeige Sätze“)
+const MAX_OTHER_ITEMS: usize = 20;
+/// So viele Einträge vor dem laufenden werden nach gespielten Titeln durchsucht
+const PLAYED_ITEMS: usize = 40;
+/// Gesamtzeit für das Laden der Einträge
+const ITEMS_BUDGET: Duration = Duration::from_secs(6);
 const SIG_QUEUE_PLAY_FROM_HERE_TRACK: &str = "Sooloos.Broker.Api.Queue::PlayFromHere(Sooloos.Broker.Api.TransportTrack)";
 
 /// Ein Titel der Wiedergabeliste: (Eintrag, Titel), TransportTrack-Objekt, Titelobjekt, läuft gerade
@@ -1496,6 +1500,17 @@ struct QTrack {
     transport: u64,
     track: u64,
     current: bool,
+    /// Zuletzt in dieser Wiedergabeliste gespielt (Unix-ms), falls je gespielt
+    last_played: Option<i64>,
+    seconds_played: i64,
+}
+
+fn qtrack(item_id: usize, ti: usize, tt: u64, to: &Obj) -> Option<QTrack> {
+    let track = val_ref(to.field("Track"))?;
+    let current = matches!(to.field("IsCurrent"), Some(Val::Bool(true)));
+    let last_played = val_int(to.field("LastPlayed")).filter(|v| *v > 0).map(dotnet_to_unix_ms);
+    let seconds_played = val_int(to.field("SecondsPlayed")).unwrap_or(0);
+    Some(QTrack { pos: (item_id, ti), transport: tt, track, current, last_played, seconds_played })
 }
 
 impl Session {
@@ -1566,50 +1581,92 @@ impl Session {
             if verbose && ti < 2 {
                 log(&format!("EXPERIMENTELL   Titel {ti} ({}): {}", to.type_name, describe(to)));
             }
-            let Some(track) = val_ref(to.field("Track")) else { continue };
-            let current = matches!(to.field("IsCurrent"), Some(Val::Bool(true)));
-            out.push(QTrack { pos: (item_id, ti), transport: *tt, track, current });
+            if let Some(q) = qtrack(item_id, ti, *tt, to) {
+                out.push(q);
+            }
         }
         Ok(out)
     }
 
-    /// Weitere Einträge der Wiedergabeliste als Objekte holen (Queue::GetItems, nur lesend).
-    /// Liefert (Objekt, TransportItemId) aller Einträge, die der Core danach geschickt hat.
-    fn other_items(&mut self, queue: u64, log: &impl Fn(&str), verbose: bool) -> Vec<(u64, usize)> {
+    /// Titel mehrerer Einträge auf einmal laden, mit gemeinsamer Zeitgrenze.
+    /// Einträge, die bis dahin nicht vollständig da sind, fehlen im Ergebnis.
+    fn items_tracks(&mut self, items: &[u64], budget: Duration) -> Result<Vec<(usize, Vec<QTrack>)>, String> {
+        let end = Instant::now() + budget;
+        let left = || end.saturating_duration_since(Instant::now());
+        self.pump_until(left(), |s| items.iter().all(|o| s.graph.objects.get(o).is_some_and(|x| x.populated)))?;
+        let lists: Vec<u64> = items
+            .iter()
+            .filter_map(|o| self.graph.objects.get(o).filter(|x| x.populated).and_then(|x| val_ref(x.field("Tracks"))))
+            .collect();
+        self.pump_until(left(), |s| lists.iter().all(|l| s.graph.objects.get(l).is_some_and(|x| x.populated)))?;
+        let tts: Vec<u64> = lists.iter().flat_map(|l| self.list_items(*l)).filter_map(|v| val_ref(Some(&v))).collect();
+        self.pump_until(left(), |s| {
+            tts.iter().all(|t| {
+                let tt = s.graph.objects.get(t);
+                let tr = tt.and_then(|x| val_ref(x.field("Track"))).and_then(|r| s.graph.objects.get(&r));
+                tt.is_some_and(|x| x.populated) && tr.is_some_and(|x| x.populated)
+            })
+        })?;
+        let mut out = Vec::new();
+        for o in items {
+            let Some(io) = self.graph.objects.get(o).filter(|x| x.populated) else { continue };
+            let item_id = val_int(io.field("TransportItemId")).unwrap_or(0).max(0) as usize;
+            let Some(list) = val_ref(io.field("Tracks")).filter(|l| self.graph.objects.get(l).is_some_and(|x| x.populated)) else { continue };
+            let mut ts = Vec::new();
+            let mut complete = true;
+            for (ti, v) in self.list_items(list).iter().enumerate() {
+                let Some(tt) = val_ref(Some(v)) else { continue };
+                let ok = self.graph.objects.get(&tt).filter(|x| x.populated).and_then(|to| {
+                    let q = qtrack(item_id, ti, tt, to)?;
+                    self.graph.objects.get(&q.track).filter(|x| x.populated).map(|_| q)
+                });
+                match ok {
+                    Some(q) => ts.push(q),
+                    None => complete = false,
+                }
+            }
+            if complete {
+                out.push((item_id, ts));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Einträge der Wiedergabeliste als Objekte holen (Queue::GetItems, nur lesend).
+    /// Liefert (Objekt, TransportItemId) aller Einträge, die der Core danach geschickt hat –
+    /// ohne die laufenden Einträge anderer Zonen.
+    fn other_items(&mut self, queue: u64, zone_hex: &str, log: &impl Fn(&str), verbose: bool) -> Vec<(u64, usize)> {
+        let count = |s: &Session| s.graph.find_type("TransportItem").len();
+        let before = count(self);
+        let want = self.graph.objects.get(&queue).and_then(|q| val_int(q.field("Count"))).unwrap_or(0).max(0) as usize;
         match self.call(queue, SIG_QUEUE_GET_ITEMS, &[]) {
             Ok(res) if res.ok() => {
-                let ret = self.decode_return(&res.payload);
-                if verbose {
-                    let what = match &ret {
-                        Some(Val::Ref(o)) => format!("Objekt #{o} {:?}", self.graph.objects.get(o).map(|x| (x.type_name.clone(), x.populated))),
-                        Some(Val::List(c, items)) => format!("Liste {c}/{} Einträge", items.len()),
-                        other => format!("{other:?}"),
-                    };
-                    log(&format!("EXPERIMENTELL Queue::GetItems → {what}"));
-                }
-                if let Some(Val::Ref(o)) = ret {
-                    let _ = self.pump_until(Duration::from_secs(2), |s| s.graph.objects.get(&o).is_some_and(|x| x.populated));
-                    if verbose {
-                        if let Some(x) = self.graph.objects.get(&o) {
-                            log(&format!("EXPERIMENTELL   Liste: {} {}", x.type_name, describe(x)));
-                        }
-                    }
-                } else {
-                    let _ = self.pump_until(Duration::from_millis(800), |_| false);
-                }
+                // Der Core schickt die Einträge nach der Antwort; warten, bis (fast) alle da sind
+                let _ = self.pump_until(Duration::from_secs(3), |s| count(s) >= want);
             }
             Ok(res) => log(&format!("EXPERIMENTELL Queue::GetItems: {}", res.status)),
             Err(e) => log(&format!("EXPERIMENTELL Queue::GetItems: {e}")),
         }
+        let foreign: Vec<u64> = self
+            .graph
+            .find_type("Zone")
+            .into_iter()
+            .filter(|(_, z)| !matches!(z.field("ZoneId"), Some(Val::Bytes(b)) if hex(b) == zone_hex.to_ascii_lowercase()))
+            .filter_map(|(_, z)| val_ref(z.field("NowPlaying")))
+            .collect();
         let items: Vec<(u64, usize)> = self
             .graph
             .find_type("TransportItem")
             .iter()
+            .filter(|(o, _)| !foreign.contains(o))
             .filter_map(|(o, x)| val_int(x.field("TransportItemId")).map(|id| (*o, id.max(0) as usize)))
             .collect();
         if verbose {
-            let ids: Vec<usize> = items.iter().map(|x| x.1).take(12).collect();
-            log(&format!("EXPERIMENTELL Einträge im Objektgraph: {} (IDs {ids:?} …)", items.len()));
+            log(&format!(
+                "EXPERIMENTELL Einträge: vorher {before}, jetzt {} (Wiedergabeliste: {want}, andere Zonen: {})",
+                items.len(),
+                foreign.len()
+            ));
         }
         items
     }
@@ -1634,7 +1691,7 @@ fn qitem(s: &Session, q: &QTrack) -> Option<HistoryItem> {
     let artist = t.str_field("PerformedBy").or_else(|| album.and_then(|a| a.str_field("PerformedBy"))).unwrap_or("").to_string();
     Some(HistoryItem {
         id: format!("q:{}:{}", q.pos.0, q.pos.1),
-        played_at: 0,
+        played_at: q.last_played.unwrap_or(0),
         title: t.str_field("Title").unwrap_or("?").to_string(),
         artist,
         album: album.and_then(|a| a.str_field("Title")).unwrap_or("").to_string(),
@@ -1645,9 +1702,10 @@ fn qitem(s: &Session, q: &QTrack) -> Option<HistoryItem> {
     })
 }
 
-/// EXPERIMENTELL: gespielte (höchstens `limit`, mit Bewertung) und kommende Titel des laufenden Eintrags.
-/// Nur lesend.
-pub fn read_queue_played(host: &str, core_id: &str, zone_hex: &str, zone_name: &str, limit: usize, log: impl Fn(&str) + Send + Clone + 'static) -> Result<ZoneQueue, String> {
+/// EXPERIMENTELL: Titel der Wiedergabeliste der Zone. Gespielt = Titel der Wiedergabeliste, die schon
+/// gespielt wurden (neueste zuerst, höchstens `limit`) – also nur solche, zu denen man zurückspringen kann.
+/// Dazu laufender und kommende Titel des laufenden Eintrags und die Titel der nächsten Einträge. Nur lesend.
+pub fn read_queue_played(host: &str, core_id: &str, zone_hex: &str, _zone_name: &str, limit: usize, log: impl Fn(&str) + Send + Clone + 'static) -> Result<ZoneQueue, String> {
     let mut s = Session::connect(host, core_id, Box::new(log.clone()))?;
     s.get_root()?;
     s.pump_until(Duration::from_secs(12), |s| !s.graph.find_type("Library").is_empty())?;
@@ -1656,25 +1714,60 @@ pub fn read_queue_played(host: &str, core_id: &str, zone_hex: &str, zone_name: &
     let Some(cur) = tracks.iter().position(|q| q.current) else {
         return Err("laufender Titel nicht im laufenden Eintrag gefunden".into());
     };
-    let mut zq = ZoneQueue {
-        played: tracks[..cur].iter().rev().take(limit).filter_map(|q| qitem(&s, q)).collect(),
-        current: qitem(&s, &tracks[cur]),
-        upcoming: tracks[cur + 1..].iter().filter_map(|q| qitem(&s, q)).collect(),
-        items: Vec::new(),
-    };
-    // Weitere Einträge (für „Zeige Sätze“): nur, wenn der Core sie als Objekte liefert
-    let cur_id = tracks.first().map(|q| q.pos.0).unwrap_or(0);
-    let others = s.other_items(queue, &log, true);
-    for (oid, id) in others.into_iter().filter(|(_, id)| *id != cur_id).take(MAX_OTHER_ITEMS) {
-        match s.item_tracks(oid, &log, false) {
-            Ok(ts) => {
-                let its: Vec<HistoryItem> = ts.iter().filter_map(|q| qitem(&s, q)).collect();
-                zq.items.push((id, its));
-            }
-            Err(e) => log(&format!("EXPERIMENTELL Eintrag {id}: {e}")),
+    let cur_id = tracks[cur].pos.0;
+
+    // Einträge vor dem laufenden (gespielte Titel) und danach (zum Aufklappen)
+    let all = s.other_items(queue, zone_hex, &log, true);
+    let mut before: Vec<(u64, usize)> = all.iter().copied().filter(|(_, id)| *id < cur_id).collect();
+    before.sort_by_key(|(_, id)| std::cmp::Reverse(*id));
+    before.truncate(PLAYED_ITEMS);
+    let mut after: Vec<(u64, usize)> = all.iter().copied().filter(|(_, id)| *id > cur_id).collect();
+    after.sort_by_key(|(_, id)| *id);
+    after.truncate(MAX_OTHER_ITEMS);
+    let oids: Vec<u64> = before.iter().chain(after.iter()).map(|x| x.0).collect();
+    let loaded = s.items_tracks(&oids, ITEMS_BUDGET)?;
+    log(&format!("EXPERIMENTELL: {} von {} Einträgen geladen", loaded.len(), oids.len()));
+
+    // Gespielt: alle schon gespielten Titel (laufender Eintrag vor dem laufenden Titel + frühere Einträge)
+    let mut played_q: Vec<&QTrack> = tracks[..cur].iter().collect();
+    for (id, ts) in &loaded {
+        if *id < cur_id {
+            played_q.extend(ts.iter());
         }
     }
-    // Bewertungen für alle Titel des laufenden Eintrags (gespielt, laufend, kommend)
+    played_q.retain(|q| q.last_played.is_some() && q.seconds_played >= MIN_SECONDS_PLAYED);
+    played_q.sort_by_key(|q| std::cmp::Reverse(q.last_played));
+    let mut played: Vec<HistoryItem> = Vec::new();
+    for q in played_q {
+        let Some(it) = qitem(&s, q) else { continue };
+        let dup = played.iter().any(|p| match (p.library_id, it.library_id) {
+            (Some(a), Some(b)) => a == b,
+            _ => {
+                let len_ok = match (p.length, it.length) {
+                    (Some(x), Some(y)) => (x - y).abs() <= 1.5,
+                    _ => true,
+                };
+                len_ok && p.title.trim().eq_ignore_ascii_case(it.title.trim())
+            }
+        });
+        if !dup {
+            played.push(it);
+        }
+        if played.len() >= limit {
+            break;
+        }
+    }
+    let mut zq = ZoneQueue {
+        played,
+        current: qitem(&s, &tracks[cur]),
+        upcoming: tracks[cur + 1..].iter().filter_map(|q| qitem(&s, q)).collect(),
+        items: loaded
+            .iter()
+            .filter(|(id, _)| *id > cur_id)
+            .map(|(id, ts)| (*id, ts.iter().filter_map(|q| qitem(&s, q)).collect()))
+            .collect(),
+    };
+    // Bewertungen für gespielte Titel und alle Titel des laufenden Eintrags
     for it in zq.played.iter_mut().chain(zq.current.iter_mut()).chain(zq.upcoming.iter_mut()) {
         let Some(lib_id) = it.library_id else {
             it.rating = Some(RatingState::NotInLibrary);
@@ -1685,28 +1778,12 @@ pub fn read_queue_played(host: &str, core_id: &str, zone_hex: &str, zone_name: &
             Err(e) => log(&format!("intern: Wiedergabeliste, Bewertung „{}“: {e}", it.title)),
         }
     }
-    log(&format!("EXPERIMENTELL: {} gespielte, {} kommende Titel im laufenden Eintrag", zq.played.len(), zq.upcoming.len()));
-    drop(s);
-
-    // Davor: Roons Verlauf dieser Zone (ältere Einträge der Wiedergabeliste), ohne die Titel des laufenden Eintrags
-    if zq.played.len() < limit {
-        let same = |a: &HistoryItem, b: &HistoryItem| {
-            let len_ok = match (a.length, b.length) {
-                (Some(x), Some(y)) => (x - y).abs() <= 1.5,
-                _ => true,
-            };
-            len_ok && a.title.trim().eq_ignore_ascii_case(b.title.trim())
-        };
-        let in_item: Vec<HistoryItem> = zq.played.iter().chain(zq.current.iter()).chain(zq.upcoming.iter()).cloned().collect();
-        match read_history_for(host, core_id, limit + in_item.len(), Some((zone_hex, zone_name)), log.clone()) {
-            Ok(hist) => {
-                let rest: Vec<HistoryItem> = hist.into_iter().filter(|h| !in_item.iter().any(|q| same(q, h))).collect();
-                let n = limit - zq.played.len();
-                zq.played.extend(rest.into_iter().take(n));
-            }
-            Err(e) => log(&format!("EXPERIMENTELL Verlauf: {e}")),
-        }
-    }
+    log(&format!(
+        "EXPERIMENTELL: {} gespielte Titel, {} kommende im laufenden Eintrag, {} weitere Einträge aufgeklappt",
+        zq.played.len(),
+        zq.upcoming.len(),
+        zq.items.len()
+    ));
     Ok(zq)
 }
 
@@ -1718,8 +1795,8 @@ pub fn jump_queue(host: &str, core_id: &str, zone_hex: &str, pos: (usize, usize)
     let (queue, mut tracks) = s.queue_tracks(zone_hex, &log, false)?;
     if !tracks.iter().any(|q| q.pos == pos) {
         // anderer Eintrag der Wiedergabeliste
-        if let Some((oid, _)) = s.other_items(queue, &log, false).into_iter().find(|(_, id)| *id == pos.0) {
-            tracks = s.item_tracks(oid, &log, false)?;
+        if let Some((oid, _)) = s.other_items(queue, zone_hex, &log, false).into_iter().find(|(_, id)| *id == pos.0) {
+            tracks = s.items_tracks(&[oid], ITEMS_BUDGET)?.into_iter().next().map(|x| x.1).unwrap_or_default();
         }
     }
     let Some(q) = tracks.iter().find(|q| q.pos == pos) else {

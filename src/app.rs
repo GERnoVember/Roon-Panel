@@ -1148,9 +1148,11 @@ impl App {
                 }
             }
             Msg::JumpQueue(expect, res) => {
-                if !matches!(res, Ok(true)) {
-                    log("EXPERIMENTELL direkter Sprung nicht gelungen – versuche es Schritt für Schritt");
-                    self.start_jump(&expect.title, expect.length);
+                // Kein Zurückspringen Schritt für Schritt mehr: das konnte weit an alten Titeln vorbeilaufen
+                match res {
+                    Ok(true) => {}
+                    Ok(false) => self.balloon("Sprung nicht bestätigt", &format!("„{}“ läuft danach nicht – bitte in Roon prüfen.", expect.title)),
+                    Err(e) => self.balloon("Sprung nicht möglich", &format!("„{}“: {e}", expect.title)),
                 }
             }
             Msg::Cover(key, img) => {
@@ -1604,6 +1606,8 @@ impl App {
                 // Roon trägt den laufenden Titel schon beim Start in den Verlauf ein – nicht doppelt zeigen
                 let cur = self.current_entry().and_then(|e| e.z.track.clone());
                 let skip_newest = match (items.first(), &cur) {
+                    // EXPERIMENTELL: aus der Wiedergabeliste gelesen – der laufende Titel ist nie dabei
+                    _ if self.zone_q.is_some() => false,
                     (Some(h), Some(t)) => {
                         let len_ok = match (h.length, t.length) {
                             (Some(a), Some(b)) => (a - b).abs() <= 1.5,
@@ -2426,7 +2430,8 @@ impl App {
                         let expect = Expect { title: it.title.clone(), length: it.length };
                         let _ = self.req_tx.send(Req::JumpQueue { zone, pos, expect });
                     }
-                    _ => self.start_jump(&it.title, it.length),
+                    _ if self.demo.is_some() => self.start_jump(&it.title, it.length),
+                    _ => self.balloon("Sprung nicht möglich", &format!("„{}“ steht nicht mehr in der Wiedergabeliste.", it.title)),
                 }
             }
             return;
