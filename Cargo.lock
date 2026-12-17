@@ -993,7 +993,7 @@ dependencies = [
 
 [[package]]
 name = "roon-nowplaying"
-version = "1.2.0-exp.9"
+version = "1.2.0-exp.10"
 dependencies = [
  "ab_glyph",
  "image",

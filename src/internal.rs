@@ -1490,6 +1490,8 @@ const SIG_QUEUE_GET_ITEMS: &str = "Sooloos.Broker.Api.Queue::GetItems(Base.Resul
 const MAX_OTHER_ITEMS: usize = 20;
 /// So viele Einträge vor dem laufenden werden nach gespielten Titeln durchsucht
 const PLAYED_ITEMS: usize = 40;
+/// So viele Titel der aufgeklappten Einträge bekommen höchstens ihre Bewertung
+const MAX_RATED_ITEM_TRACKS: usize = 150;
 /// Gesamtzeit für das Laden der Einträge
 const ITEMS_BUDGET: Duration = Duration::from_secs(6);
 const SIG_QUEUE_PLAY_FROM_HERE_TRACK: &str = "Sooloos.Broker.Api.Queue::PlayFromHere(Sooloos.Broker.Api.TransportTrack)";
@@ -1773,6 +1775,22 @@ pub fn read_queue_played(host: &str, core_id: &str, zone_hex: &str, _zone_name: 
             it.rating = Some(RatingState::NotInLibrary);
             continue;
         };
+        match s.library_track(library, lib_id).and_then(|t| s.track_tags(t)) {
+            Ok(tags) => it.rating = Some(RatingState::Rated(rating_of(&tags))),
+            Err(e) => log(&format!("intern: Wiedergabeliste, Bewertung „{}“: {e}", it.title)),
+        }
+    }
+    // Bewertungen auch für die aufgeklappten Einträge (Zahl begrenzt, damit das Öffnen schnell bleibt)
+    let mut budget = MAX_RATED_ITEM_TRACKS;
+    for it in zq.items.iter_mut().flat_map(|(_, ts)| ts.iter_mut()) {
+        let Some(lib_id) = it.library_id else {
+            it.rating = Some(RatingState::NotInLibrary);
+            continue;
+        };
+        if budget == 0 {
+            break;
+        }
+        budget -= 1;
         match s.library_track(library, lib_id).and_then(|t| s.track_tags(t)) {
             Ok(tags) => it.rating = Some(RatingState::Rated(rating_of(&tags))),
             Err(e) => log(&format!("intern: Wiedergabeliste, Bewertung „{}“: {e}", it.title)),

@@ -1132,7 +1132,14 @@ impl App {
                         Ok(zq) => {
                             self.history = Some(zq.played.clone());
                             self.history_err = None;
-                            self.rated_extra = zq.current.iter().chain(zq.upcoming.iter()).cloned().collect();
+                            // laufender + kommende Titel des Eintrags, danach die Titel der aufgeklappten Einträge
+                            self.rated_extra = zq
+                                .current
+                                .iter()
+                                .chain(zq.upcoming.iter())
+                                .chain(zq.items.iter().flat_map(|(_, ts)| ts.iter()))
+                                .cloned()
+                                .collect();
                             self.zone_q = Some(zq);
                         }
                         Err(e) => {
@@ -1646,7 +1653,28 @@ impl App {
             (Some(zq), Ok(items)) if zq.current.is_some() && !demo => {
                 // Laufender und kommende Titel des Eintrags, mit Sternen
                 let base = self.history.as_ref().map(|h| h.len()).unwrap_or(0);
-                for (j, u) in self.rated_extra.iter().enumerate() {
+                let in_item = zq.current.iter().count() + zq.upcoming.len();
+                let row_of = |u: &HistoryItem, busy: &std::collections::HashSet<i64>| {
+                    let mut text = u.title.clone();
+                    if !u.artist.is_empty() {
+                        text += &format!(" – {}", u.artist);
+                    }
+                    let busy = u.library_id.is_some_and(|id| busy.contains(&id));
+                    let rating = match u.rating {
+                        Some(RatingState::NotInLibrary) => RowRating::NotInLibrary,
+                        Some(RatingState::Rated(r)) => RowRating::Stars(r, busy),
+                        None => RowRating::Unknown,
+                    };
+                    (text, rating)
+                };
+                // Startindex der aufgeklappten Einträge in rated_extra
+                let mut starts = Vec::new();
+                let mut pos = in_item;
+                for (id, ts) in &zq.items {
+                    starts.push((*id, pos));
+                    pos += ts.len();
+                }
+                for (j, u) in self.rated_extra.iter().take(in_item).enumerate() {
                     let mut text = u.title.clone();
                     if !u.artist.is_empty() {
                         text += &format!(" – {}", u.artist);
@@ -1662,20 +1690,20 @@ impl App {
                     hist_index.push(Some(base + j));
                 }
                 let rest: Vec<QueueEntry> = items.into_iter().skip(1).collect();
-                let mut count = self.rated_extra.len().saturating_sub(1);
+                let mut count = in_item.saturating_sub(1);
                 for it in rest {
-                    // EXPERIMENTELL: Eintrag aufgeklappt („Zeige Sätze“), wenn der Core seine Titel geliefert hat
-                    if let Some((_, tracks)) = zq.items.iter().find(|(id, _)| *id as u64 == it.id) {
-                        for t in tracks {
-                            let mut text = t.title.clone();
-                            if !t.artist.is_empty() {
-                                text += &format!(" – {}", t.artist);
-                            }
-                            rows.push(ListRow { text, detail: t.length.map(fmt_time).unwrap_or_default(), marked: false, enabled: true, rating: None, dim: false });
+                    // EXPERIMENTELL: Eintrag aufgeklappt („Zeige Sätze“), wenn der Core seine Titel geliefert hat –
+                    // jeder Titel mit Sternen; ein Klick daneben springt direkt dorthin
+                    if let Some((_, start)) = starts.iter().find(|(id, _)| *id as u64 == it.id) {
+                        let n = zq.items.iter().find(|(id, _)| *id as u64 == it.id).map(|x| x.1.len()).unwrap_or(0);
+                        for k in *start..*start + n {
+                            let Some(t) = self.rated_extra.get(k) else { continue };
+                            let (text, rating) = row_of(t, &self.history_busy);
+                            rows.push(ListRow { text, detail: String::new(), marked: false, enabled: true, rating: Some(rating), dim: false });
                             actions.push(t.queue_pos.map(|p| PanelCmd::QueueJump(zone.clone(), p, t.title.clone(), t.length)));
-                            hist_index.push(None);
+                            hist_index.push(Some(base + k));
                         }
-                        count += tracks.len();
+                        count += n;
                         continue;
                     }
                     count += 1;
