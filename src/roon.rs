@@ -153,8 +153,12 @@ async fn run(notify: Notify, mut req_rx: UnboundedReceiver<Req>, state_path: Pat
                         let no_core = || Err::<crate::internal::RatingState, String>("Roon Core noch nicht gefunden".to_string());
                         let msg = match (req, addr) {
                             (Req::History(n), Some((host, id))) => Msg::History(crate::internal::read_history(&host, &id, n, log)),
-                            (Req::History(_), None) | (Req::QueuePlayed(..), None) => Msg::History(Err("Roon Core noch nicht gefunden".to_string())),
-                            (Req::QueuePlayed(zone, n), Some((host, id))) => Msg::History(crate::internal::read_queue_played(&host, &id, &zone, n, log)),
+                            (Req::History(_), None) => Msg::History(Err("Roon Core noch nicht gefunden".to_string())),
+                            (Req::QueuePlayed(zone, _), None) => Msg::ZoneQueue(zone, Err("Roon Core noch nicht gefunden".to_string())),
+                            (Req::QueuePlayed(zone, n), Some((host, id))) => {
+                                let r = crate::internal::read_queue_played(&host, &id, &zone, n, log);
+                                Msg::ZoneQueue(zone, r)
+                            }
                             (Req::JumpQueue { zone, pos, expect }, Some((host, id))) => {
                                 let r = crate::internal::jump_queue(&host, &id, &zone, pos, &expect, log);
                                 Msg::JumpQueue(expect, r)
@@ -178,6 +182,7 @@ async fn run(notify: Notify, mut req_rx: UnboundedReceiver<Req>, state_path: Pat
                             Msg::Rating(_, Err(e)) | Msg::HistoryRating(_, Err(e)) => crate::log::log(&format!("intern: Bewertung: {e}")),
                             Msg::History(Err(e)) => crate::log::log(&format!("intern: Verlauf: {e}")),
                             Msg::JumpQueue(_, Err(e)) => crate::log::log(&format!("EXPERIMENTELL Sprung: {e}")),
+                            Msg::ZoneQueue(_, Err(e)) => crate::log::log(&format!("EXPERIMENTELL Wiedergabeliste: {e}")),
                             _ => {}
                         }
                         notify(msg);

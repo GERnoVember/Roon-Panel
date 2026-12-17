@@ -1,6 +1,6 @@
 [package]
 name = "roon-nowplaying"
-version = "1.2.0-exp.2"
+version = "1.2.0-exp.3"
 license = "MIT"
 edition = "2024"
 

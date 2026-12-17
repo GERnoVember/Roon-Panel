@@ -3,7 +3,7 @@ use roon_nowplaying::roon;
 use roon_nowplaying::config::{Config, Corner, Mode};
 use roon_nowplaying::demo::{self, DEMO_ZONE_ID, Demo};
 use roon_nowplaying::model::{Ctl, Msg, OutputVol, PlayState, QueueEntry, Req, VolKind, ZoneInfo, fmt_time};
-use roon_nowplaying::internal::{Expect, HistoryItem, RatingState};
+use roon_nowplaying::internal::{Expect, HistoryItem, RatingState, ZoneQueue};
 use roon_nowplaying::render::{self, Controls, Fonts, Hit, ListRow, ListView, Mark, RatingView, Renderer, RowRating, SLIDE, View, VolView};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -567,6 +567,8 @@ enum Cmd {
 enum PanelCmd {
     Monitor(Option<String>),
     Play(String, u64),
+    /// EXPERIMENTELL: zu einem Titel des laufenden Eintrags springen
+    QueueJump(String, (usize, usize), String, Option<f64>),
     DemoJump(u64),
     Zone(Option<String>),
 }
@@ -589,6 +591,8 @@ struct App {
     /// Anzahl Verlaufszeilen in der offenen Liste (für die Scrollposition)
     hist_rows_shown: usize,
     jump: Option<Jump>,
+    /// EXPERIMENTELL: laufender Eintrag der Wiedergabeliste (gespielte/kommende Titel)
+    zone_q: Option<ZoneQueue>,
     /// Bewertung des angezeigten Titels
     rating_view: RatingView,
     rating_read: Option<Instant>,
@@ -1120,6 +1124,25 @@ impl App {
                 }
             }
             Msg::HistoryRating(lib_id, res) => self.on_history_rating(lib_id, res),
+            Msg::ZoneQueue(zone, res) => {
+                if self.queue_for.as_deref() == Some(zone.as_str()) || self.current.as_deref() == Some(zone.as_str()) {
+                    match res {
+                        Ok(zq) => {
+                            self.history = Some(zq.played.clone());
+                            self.history_err = None;
+                            self.zone_q = Some(zq);
+                        }
+                        Err(e) => {
+                            self.history = Some(Vec::new());
+                            self.history_err = Some(e);
+                            self.zone_q = None;
+                        }
+                    }
+                    if self.dr.open && self.dr.kind == DrawerKind::Queue {
+                        self.build_queue_drawer();
+                    }
+                }
+            }
             Msg::JumpQueue(expect, res) => {
                 if !matches!(res, Ok(true)) {
                     log("EXPERIMENTELL direkter Sprung nicht gelungen – versuche es Schritt für Schritt");
@@ -1522,6 +1545,7 @@ impl App {
         // EXPERIMENTELL: gespielte Titel aus der Wiedergabeliste der Zone (nur noch erreichbare)
         self.history = None;
         self.history_err = None;
+        self.zone_q = None;
         if let Some(z) = self.current.clone() {
             let _ = self.req_tx.send(Req::QueuePlayed(z, HISTORY_ROWS));
         }
@@ -1607,13 +1631,51 @@ impl App {
         }
         let hist_rows = rows.len();
 
+        // EXPERIMENTELL: laufender Titel und kommende Titel des laufenden Eintrags (z. B. Album) einzeln,
+        // danach die weiteren Einträge der offiziellen Wiedergabeliste (ohne ihren ersten = laufenden Eintrag)
+        let res = match (&self.zone_q, res) {
+            (Some(zq), Ok(items)) if zq.current.is_some() && !demo => {
+                if let Some(c) = &zq.current {
+                    let mut text = c.title.clone();
+                    if !c.artist.is_empty() {
+                        text += &format!(" – {}", c.artist);
+                    }
+                    rows.push(ListRow { text, detail: c.length.map(fmt_time).unwrap_or_default(), marked: true, enabled: true, rating: None, dim: false });
+                    actions.push(None);
+                    hist_index.push(None);
+                }
+                for u in &zq.upcoming {
+                    let mut text = u.title.clone();
+                    if !u.artist.is_empty() {
+                        text += &format!(" – {}", u.artist);
+                    }
+                    rows.push(ListRow { text, detail: u.length.map(fmt_time).unwrap_or_default(), marked: false, enabled: true, rating: None, dim: false });
+                    actions.push(u.queue_pos.map(|p| PanelCmd::QueueJump(zone.clone(), p, u.title.clone(), u.length)));
+                    hist_index.push(None);
+                }
+                let rest: Vec<QueueEntry> = items.into_iter().skip(1).collect();
+                detail = format!("{} Titel", zq.upcoming.len() + rest.len());
+                for it in rest {
+                    let mut text = it.title.clone();
+                    if !it.artist.is_empty() {
+                        text += &format!(" – {}", it.artist);
+                    }
+                    rows.push(ListRow { text, detail: it.length.map(fmt_time).unwrap_or_default(), marked: false, enabled: true, rating: None, dim: false });
+                    actions.push(Some(PanelCmd::Play(zone.clone(), it.id)));
+                    hist_index.push(None);
+                }
+                None
+            }
+            (_, r) => Some(r),
+        };
         match res {
-            Ok(items) if items.is_empty() => {
+            None => {}
+            Some(Ok(items)) if items.is_empty() => {
                 rows.push(info("Die Wiedergabeliste ist leer"));
                 actions.push(None);
                 hist_index.push(None);
             }
-            Ok(items) => {
+            Some(Ok(items)) => {
                 detail = if items.len() == 1 { "1 Titel".into() } else { format!("{} Titel", items.len()) };
                 for (i, it) in items.iter().enumerate() {
                     let mut text = it.title.clone();
@@ -1638,7 +1700,7 @@ impl App {
                     hist_index.push(None);
                 }
             }
-            Err(_) => {
+            Some(Err(_)) => {
                 rows.push(info("Wiedergabeliste nicht verfügbar"));
                 actions.push(None);
                 hist_index.push(None);
@@ -2372,6 +2434,10 @@ impl App {
             PanelCmd::Play(zone, id) => {
                 let _ = self.req_tx.send(Req::PlayFromHere(zone, id));
             }
+            PanelCmd::QueueJump(zone, pos, title, length) => {
+                log(&format!("EXPERIMENTELL direkter Sprung zu „{title}“ {pos:?}"));
+                let _ = self.req_tx.send(Req::JumpQueue { zone, pos, expect: Expect { title, length } });
+            }
             PanelCmd::DemoJump(id) => {
                 if let Some(d) = self.demo.as_mut() {
                     d.jump(id);
@@ -2915,6 +2981,7 @@ pub fn run() {
             history_busy: HashSet::new(),
             hist_rows_shown: 0,
             jump: None,
+            zone_q: None,
             rating_view: RatingView::Hidden,
             rating_read: None,
             rating_busy: false,

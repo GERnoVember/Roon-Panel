@@ -163,6 +163,8 @@ pub enum Msg {
     History(Result<Vec<crate::internal::HistoryItem>, String>),
     /// Bewertung eines Verlaufs-Titels (Bibliotheks-ID)
     HistoryRating(i64, Result<crate::internal::RatingState, String>),
+    /// EXPERIMENTELL: gespielte und kommende Titel des laufenden Eintrags der Wiedergabeliste
+    ZoneQueue(String, Result<crate::internal::ZoneQueue, String>),
     /// EXPERIMENTELL: Ergebnis eines direkten Sprungs (true = Titel läuft)
     JumpQueue(crate::internal::Expect, Result<bool, String>),
 }
