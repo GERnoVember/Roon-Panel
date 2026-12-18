@@ -3,7 +3,7 @@
 [English](README.md) · **Deutsch**
 
 Ein kleines „Wird gespielt“-Panel für [Roon](https://roon.app) unter Windows 11, dazu ein Widget für
-den Android-Startbildschirm ([unten](#android-widget)). Es zeigt Cover,
+den Android-Startbildschirm ([unten](#android-widget)) und eine Web-App fürs iPad ([unten](#web-app-ipad-android-browser)). Es zeigt Cover,
 Titel, Interpret, Album und Fortschritt und bietet Wiedergabesteuerung, Lautstärke, Wiedergabeliste,
 Zonenwahl und eine **Sterne-Bewertung pro Titel** (auch halbe Sterne). Das Panel sitzt an einer wählbaren
 Bildschirmposition und bleibt entweder stehen oder erscheint nur, wenn ein neuer Titel beginnt.
@@ -26,7 +26,7 @@ Bildschirmposition und bleibt entweder stehen oder erscheint nur, wenn ein neuer
 
 Alles hängt an jedem Release auf der
 [Releases-Seite](https://github.com/GERnoVember/Roon-Panel/releases): `RoonNowPlaying.exe` einzeln,
-als ZIP zusammen mit Lizenz und Hinweisen, und `RoonPanel.apk` für Android. `SHA256SUMS.txt` enthält
+als ZIP zusammen mit Lizenz und Hinweisen, und `RoonPanel.apk` für Android, `RoonPanelWeb.exe` für die Web-App. `SHA256SUMS.txt` enthält
 die Prüfsummen.
 
 ## Erste Schritte
@@ -118,6 +118,35 @@ gibt es die Steuerung auch auf dem Sperrbildschirm, und die Lautstärketasten re
 Roon-Lautstärke, solange Roon spielt. Das funktioniert nur im Heimnetz (der Core wird per Multicast
 gefunden) oder über ein VPN. Bei Problemen teilt „Log teilen“ in der App das Log.
 
+## Web-App (iPad, Android, Browser)
+
+> **Status:** neu; mit Beispieldaten getestet, noch nicht an einem echten Core.
+
+`RoonPanelWeb.exe` ist ein kleiner Dienst für den Windows-Rechner (auch Windows Server), auf dem der
+Roon Core läuft. Er hält die Verbindung zu Roon und liefert eine Web-App aus, die in jedem Browser im
+Heimnetz läuft und sich auf dem iPad über **Teilen → „Zum Home-Bildschirm“** (Android: **„Zum
+Startbildschirm hinzufügen“**) als Vollbild-App ablegen lässt. Funktionen wie beim Panel, außer den
+Windows-eigenen: Cover, Titel, Fortschritt, Steuerung, Lautstärke (Tipp auf den Wert schaltet stumm),
+Sterne mit halben Stufen, Wiedergabeliste mit den letzten 20 gespielten Titeln (bewerten, zurückspringen)
+und Zonenwahl. Quer- und Hochformat; auf Wunsch bleibt der Bildschirm an.
+
+1. `RoonPanelWeb.exe` auf den Rechner mit dem Core legen, eine Eingabeaufforderung **als Administrator**
+   öffnen und `RoonPanelWeb.exe install` ausführen (optional `--port 9410`). Das kopiert das Programm
+   nach `%ProgramFiles%\RoonPanelWeb`, richtet den Dienst „Roon Panel Web“ (Konto LocalService,
+   startet automatisch) ein und erlaubt den Port in der Firewall nur für das lokale Subnetz.
+2. In Roon unter **Einstellungen → Erweiterungen** bei **„Now Playing Web“** auf **Aktivieren** klicken.
+3. Auf dem iPad `http://<Name des Rechners>:9410/` öffnen und zum Home-Bildschirm hinzufügen.
+
+Den Core findet der Dienst selbst über Roons Netzwerksuche; eingetragen wird keine Adresse.
+Einstellungen (`config.json`: `port`, `bind`), Kopplung und `log.txt` liegen in
+`%ProgramData%\RoonPanelWeb`. Ein Update: neue EXE wieder mit `install` aufrufen. Entfernen:
+`RoonPanelWeb.exe uninstall`. Zum Ausprobieren ohne Dienst: `RoonPanelWeb.exe run`, ohne Roon mit
+Beispieldaten: `RoonPanelWeb.exe run --demo`.
+
+Grenzen der Web-App: kein Widget auf dem Home-Bildschirm, keine Steuerung auf dem Sperrbildschirm, und
+sie braucht den laufenden Dienst. Die Seite hat keine Anmeldung; jeder im Heimnetz kann sie öffnen.
+Nicht ins Internet freigeben.
+
 ## Einstellungen und Dateien
 
 Einstellungen, Roon-Kopplung und `log.txt` liegen in `%APPDATA%\RoonNowPlayingOverlay`
@@ -153,6 +182,7 @@ dieser Ordner benutzt (portabler Betrieb).
 | `tools/fake-core/` | Kleine Fake-Cores in Python für diese Tests |
 | `android/app` | Android-App (Kotlin, nur Android-Framework): Dienst, Widget, Listen |
 | `android/rust` | JNI-Brücke: baut `libroonpanel.so` aus demselben Rust-Kern |
+| `web/` | Web-App: Dienst (`src/`, axum, Windows-Dienst) und Seite (`static/`, eingebettet) |
 
 ## Bauen
 
