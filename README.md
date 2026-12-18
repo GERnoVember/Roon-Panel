@@ -3,7 +3,7 @@
 **English** · [Deutsch](README.de.md)
 
 A small "now playing" panel for [Roon](https://roon.app) on Windows 11, plus a home screen widget
-for Android ([below](#android-widget)): cover art, title, artist,
+for Android ([below](#android-widget)) and a web app for the iPad ([below](#web-app-ipad-android-browser)): cover art, title, artist,
 album, progress, playback controls, volume, queue, zone selection and a **star rating per track** (half stars included).
 It sits at a screen position of your choice and either stays visible or appears only when a new track
 starts.
@@ -26,7 +26,7 @@ starts.
 
 Everything is attached to each release on the
 [Releases page](https://github.com/GERnoVember/Roon-Panel/releases): `RoonNowPlaying.exe` on its own,
-a ZIP with the EXE, license and notices, and `RoonPanel.apk` for Android. `SHA256SUMS.txt` holds the
+a ZIP with the EXE, license and notices, and `RoonPanel.apk` for Android, `RoonPanelWeb.exe` for the web app. `SHA256SUMS.txt` holds the
 checksums.
 
 ## Getting started
@@ -115,6 +115,32 @@ the controls on the lock screen, and the phone's volume keys change the Roon vol
 playing. It only works in the home network (the Core is found via multicast), or via a VPN.
 Problems: "Log teilen" in the app shares the log.
 
+## Web app (iPad, Android, browser)
+
+> **Status:** new; tested with demo data, not yet against a real Core.
+
+`RoonPanelWeb.exe` is a small service for the Windows machine (Windows Server works too) that runs the
+Roon Core. It keeps the connection to Roon and serves a web app that runs in any browser on the home
+network. On an iPad, **Share → “Add to Home Screen”** (Android: **“Add to Home screen”**) turns it into
+a full-screen app. Same features as the panel except the Windows-specific ones: cover, title, progress,
+transport, volume (tap the value to mute), half-star ratings, queue with the last 20 played tracks
+(rate, jump back) and zone selection. Landscape and portrait; optionally keeps the screen on.
+
+1. Put `RoonPanelWeb.exe` on the Core machine, open a command prompt **as administrator** and run
+   `RoonPanelWeb.exe install` (optionally `--port 9410`). This copies the program to
+   `%ProgramFiles%\RoonPanelWeb`, sets up the service “Roon Panel Web” (LocalService account, automatic
+   start) and opens the port in the firewall for the local subnet only.
+2. In Roon, go to **Settings → Extensions** and click **Enable** next to **“Now Playing Web”**.
+3. On the iPad, open `http://<computer name>:9410/` and add it to the Home Screen.
+
+The service finds the Core by itself through Roon's discovery; no address is entered anywhere.
+Settings (`config.json`: `port`, `bind`), pairing and `log.txt` live in `%ProgramData%\RoonPanelWeb`.
+To update, run `install` again with the new EXE. To remove: `RoonPanelWeb.exe uninstall`. To try it
+without the service: `RoonPanelWeb.exe run`; without Roon, with demo data: `RoonPanelWeb.exe run --demo`.
+
+Limits of the web app: no Home Screen widget, no lock-screen controls, and it needs the service running.
+The page has no login; anyone on the home network can open it. Do not expose it to the internet.
+
 ## Settings and files
 
 Settings, Roon pairing and `log.txt` are stored in `%APPDATA%\RoonNowPlayingOverlay`
@@ -150,6 +176,7 @@ instead (portable mode).
 | `tools/fake-core/` | Small Python fake Cores for those tests |
 | `android/app` | Android app (Kotlin, Android framework only): service, widget, lists |
 | `android/rust` | JNI bridge: builds `libroonpanel.so` from the same Rust core |
+| `web/` | Web app: service (`src/`, axum, Windows service) and page (`static/`, embedded) |
 
 Code comments are in German.
 

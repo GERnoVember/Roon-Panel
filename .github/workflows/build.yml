@@ -1,6 +1,6 @@
-# Baut die Windows-EXE und die Android-App (APK) auf GitHub.
+# Baut die Windows-EXE, die Android-App (APK) und den Web-Dienst (RoonPanelWeb.exe) auf GitHub.
 #
-# - Bei jedem Push auf main und bei Pull Requests: Tests, EXE und APK als Artefakte (Download im Lauf)
+# - Bei jedem Push auf main und bei Pull Requests: Tests, EXEs und APK als Artefakte (Download im Lauf)
 # - Von Hand (auch in der GitHub-App): Actions → "Build" → "Run workflow"
 #   Mit "Release veröffentlichen" = an wird aus main ein Release v<Version aus Cargo.toml> erstellt,
 #   EXE, APK, ZIP und Prüfsummen hängen daran. Gibt es das Release schon, bricht der Lauf ab.
@@ -182,8 +182,46 @@ jobs:
           name: android
           path: dist/
 
+  web-exe:
+    needs: version
+    runs-on: ubuntu-24.04
+    env:
+      TARGET: x86_64-pc-windows-gnu
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Rust installieren
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnu
+
+      - name: MinGW installieren (Linker)
+        run: sudo apt-get update -q && sudo apt-get install -y -q gcc-mingw-w64-x86-64
+
+      - name: Cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: web
+
+      - name: Web-Dienst bauen
+        working-directory: web
+        run: cargo build --release --locked --target $TARGET
+
+      - name: Paket zusammenstellen
+        run: |
+          mkdir -p dist
+          cp web/target/$TARGET/release/roonpanel-web.exe dist/RoonPanelWeb.exe
+          ls -la dist
+
+      - name: Als Artefakt hochladen
+        uses: actions/upload-artifact@v7
+        with:
+          name: web
+          path: dist/
+
   publish:
-    needs: [version, windows-exe, android-apk]
+    needs: [version, windows-exe, android-apk, web-exe]
     if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.release)
     runs-on: ubuntu-24.04
     permissions:
