@@ -5,5 +5,6 @@ pub mod demo;
 pub mod internal;
 pub mod log;
 pub mod model;
+pub mod relay;
 pub mod render;
 pub mod roon;

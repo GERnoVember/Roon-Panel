@@ -1,6 +1,7 @@
 //! Windows-Oberfläche: Overlay-Fenster (Layered Window), Tray-Symbol, Menü, Hotkey.
 use roon_nowplaying::roon;
-use roon_nowplaying::config::{Config, Corner, Mode};
+use roon_nowplaying::config::{Config, Corner, Mode, Source};
+use roon_nowplaying::relay;
 use roon_nowplaying::demo::{self, DEMO_ZONE_ID, Demo};
 use roon_nowplaying::model::{Ctl, Msg, OutputVol, PlayState, QueueEntry, Req, VolKind, ZoneInfo, fmt_time};
 use roon_nowplaying::internal::{Expect, HistoryItem, RatingState, ZoneQueue};
@@ -560,6 +561,7 @@ enum Cmd {
     Autostart,
     Demo,
     OpenFolder,
+    Source(Source),
     About,
     Quit,
 }
@@ -1081,9 +1083,10 @@ impl App {
             Msg::NeedsAuth(_) => {
                 if !self.auth_hint_shown {
                     self.auth_hint_shown = true;
+                    let ext = if self.cfg.source == Source::Service { "Now Playing Web" } else { "Now Playing Overlay" };
                     self.balloon(
                         "Freigabe in Roon nötig",
-                        "Roon Core gefunden. Bitte in Roon unter Einstellungen → Erweiterungen bei „Now Playing Overlay“ auf „Aktivieren“ klicken.",
+                        &format!("Roon Core gefunden. Bitte in Roon unter Einstellungen → Erweiterungen bei „{ext}“ auf „Aktivieren“ klicken."),
                     );
                 }
             }
@@ -2613,6 +2616,9 @@ impl App {
             for px in [8, 16, 24, 40, 64, 96] {
                 add(m, &format!("{px} px"), Some(Cmd::Margin(px)), self.cfg.margin == px, true, true);
             }
+            let m = sub(root, "Verbindung");
+            add(m, "Direkt mit Roon", Some(Cmd::Source(Source::Direct)), self.cfg.source == Source::Direct, true, true);
+            add(m, "Über den Web-App-Dienst", Some(Cmd::Source(Source::Service)), self.cfg.source == Source::Service, true, true);
             sep(root);
             add(root, "Fortschrittsbalken", Some(Cmd::Progress), self.cfg.show_progress, false, true);
             add(root, "Bei Pause ausblenden (Dauerhaft-Modus)", Some(Cmd::HidePaused), self.cfg.hide_when_paused, false, true);
@@ -2678,6 +2684,18 @@ impl App {
             }
             Cmd::About => {
                 show_about();
+                return;
+            }
+            Cmd::Source(src) => {
+                if src == self.cfg.source {
+                    return;
+                }
+                self.cfg.source = src;
+                self.save_cfg();
+                log(&format!("Verbindung umgestellt auf {src:?} – Neustart"));
+                restart_self();
+                self.remove_tray();
+                unsafe { PostQuitMessage(0) };
                 return;
             }
             Cmd::Quit => {
@@ -2877,6 +2895,15 @@ unsafe extern "system" fn ctrl_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
 
 // ---------------------------------------------------------------- Start
 
+/// Startet die EXE neu (z. B. nach dem Umstellen der Verbindung)
+fn restart_self() {
+    let Ok(exe) = std::env::current_exe() else { return };
+    let e = wide(&exe.display().to_string());
+    unsafe {
+        ShellExecuteW(None, w!("open"), PCWSTR(e.as_ptr()), w!("--restart"), PCWSTR::null(), SW_SHOWNORMAL);
+    }
+}
+
 const PROJECT_URL: &str = "https://github.com/GERnoVember/Roon-Panel";
 
 /// Info-Fenster mit Versionsnummer; „Ja“ öffnet die Projektseite.
@@ -2909,8 +2936,20 @@ pub fn run() {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
 
-    // Nur eine Instanz
-    let _mutex = unsafe { CreateMutexW(None, true, w!("Local\\RoonNowPlayingOverlay")) };
+    // Nur eine Instanz. Nach einem Neustart aus dem Menü (--restart) kurz warten, bis die alte beendet ist.
+    let restarting = std::env::args().any(|a| a == "--restart");
+    let mut _mutex = unsafe { CreateMutexW(None, true, w!("Local\\RoonNowPlayingOverlay")) };
+    let mut tries = 0;
+    while restarting && tries < 50 && unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+        if let Ok(h) = _mutex {
+            unsafe {
+                let _ = CloseHandle(h);
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        tries += 1;
+        _mutex = unsafe { CreateMutexW(None, true, w!("Local\\RoonNowPlayingOverlay")) };
+    }
     if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
         let t = wide("Roon Now Playing Overlay läuft bereits.\n\nDas Symbol findest du im Infobereich der Taskleiste (ggf. über den Pfeil ^).");
         let c = wide(APP_NAME);
@@ -3032,7 +3071,13 @@ pub fn run() {
             let _ = tx.send(m);
             let _ = PostMessageW(Some(HWND(h as *mut c_void)), WM_APP_ROON, WPARAM(0), LPARAM(0));
         });
-        roon::spawn(notify, req_rx, dir.join("roon-pairing.json"), Default::default());
+        match cfg.source {
+            Source::Direct => roon::spawn(notify, req_rx, dir.join("roon-pairing.json"), Default::default()),
+            Source::Service => {
+                log("Verbindung über den Web-App-Dienst");
+                relay::spawn_client(notify, req_rx, cfg.service_address.clone(), roon::Extension::default().cover_px)
+            }
+        }
 
         HOOK_WINS.with(|c| c.set([ctrl.0 as isize, overlay.0 as isize, drawer_hwnd.0 as isize]));
         let mut app = App {

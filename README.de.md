@@ -138,6 +138,13 @@ dieser Ordner benutzt (portabler Betrieb).
 | `hide_when_paused` | Im Dauerhaft-Modus bei Pause ausblenden | `false` |
 | `size_percent` | Größe zusätzlich zur Windows-Skalierung | `100` |
 | `hotkey` | z. B. `Ctrl+Alt+N`, `Ctrl+Shift+F9` | `Ctrl+Alt+N` |
+| `source` | `direct` (eigene Verbindung zu Roon) oder `service` (über den Web-App-Dienst) | `direct` |
+| `service_address` | Nur falls der Dienst nicht von selbst gefunden wird: `rechner` oder `rechner:port` | – |
+
+**Verbindung** (Tray-Menü → „Verbindung“): „Direkt mit Roon“ nutzt die eigene Roon-Erweiterung des
+Panels. „Über den Web-App-Dienst“ verbindet sich stattdessen mit dem Dienst der Web-App; in Roon muss
+dann nur dessen Erweiterung („Now Playing Web“) freigegeben sein. Das Panel findet den Dienst im
+lokalen Netz von selbst (UDP-Broadcast auf Port 9410); beim Umstellen startet es neu.
 
 ## Aufbau
 

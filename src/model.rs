@@ -1,4 +1,6 @@
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum PlayState {
     Playing,
     Paused,
@@ -6,7 +8,7 @@ pub enum PlayState {
     Stopped,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Track {
     pub title: String,
     pub artist: String,
@@ -16,7 +18,7 @@ pub struct Track {
     pub length: Option<f64>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum VolKind {
     Number,
     Db,
@@ -25,7 +27,7 @@ pub enum VolKind {
 }
 
 /// Lautstärke eines Ausgangs
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct OutputVol {
     pub id: String,
     pub kind: VolKind,
@@ -62,7 +64,7 @@ impl OutputVol {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ZoneInfo {
     pub id: String,
     pub name: String,
@@ -94,7 +96,7 @@ impl ZoneInfo {
 }
 
 /// Eintrag der Wiedergabeliste.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct QueueEntry {
     pub id: u64,
     pub title: String,
@@ -102,7 +104,7 @@ pub struct QueueEntry {
     pub length: Option<f64>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Ctl {
     PlayPause,
     Prev,
@@ -110,6 +112,8 @@ pub enum Ctl {
 }
 
 /// Anfragen von der Oberfläche an den Hintergrund-Thread.
+/// Über den Web-App-Dienst werden sie als JSON übertragen (siehe `relay`).
+#[derive(Debug, Serialize, Deserialize)]
 pub enum Req {
     Cover(String),
     /// Zone, Aktion
@@ -146,6 +150,8 @@ pub fn fmt_time(secs: f64) -> String {
 }
 
 /// Nachrichten vom Hintergrund-Thread (Roon) an die Oberfläche.
+/// Über den Web-App-Dienst werden sie als JSON übertragen (siehe `relay`), außer `Cover`.
+#[derive(Serialize, Deserialize)]
 pub enum Msg {
     Status(String),
     /// Core gefunden, aber die Erweiterung ist in Roon noch nicht freigegeben
@@ -154,6 +160,7 @@ pub enum Msg {
     Zone(ZoneInfo),
     Removed(String),
     Seek(String, Option<f64>),
+    #[serde(skip)]
     Cover(String, Option<image::RgbaImage>),
     /// Zone, Ergebnis (Einträge oder Fehlertext)
     Queue(String, Result<Vec<QueueEntry>, String>),
