@@ -131,7 +131,25 @@ pub async fn serve(cfg: Config, dir: PathBuf, demo: bool, stop: impl std::future
     let addr = SocketAddr::new(cfg.bind, cfg.port);
     let listener = tokio::net::TcpListener::bind(addr).await?;
     log(&format!("Roon Panel Web {} hört auf Port {}", env!("CARGO_PKG_VERSION"), cfg.port));
-    axum::serve(listener, server::router(shared)).with_graceful_shutdown(stop).await
+    // Beim Beenden nicht auf offene Verbindungen warten: die Live-Ereignisse der Seite (z. B. ein
+    // offenes iPad) enden nie von selbst. Nach dem Stopp höchstens 2 s Zeit für laufende Anfragen.
+    let (tx_stop, rx_stop) = tokio::sync::watch::channel(false);
+    tokio::spawn(async move {
+        stop.await;
+        let _ = tx_stop.send(true);
+    });
+    let mut rx1 = rx_stop.clone();
+    let server = axum::serve(listener, server::router(shared)).with_graceful_shutdown(async move {
+        let _ = rx1.wait_for(|v| *v).await;
+    });
+    let mut rx2 = rx_stop;
+    tokio::select! {
+        r = server => r,
+        _ = async move {
+            let _ = rx2.wait_for(|v| *v).await;
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        } => Ok(()),
+    }
 }
 
 fn port_arg(args: &[String]) -> Option<u16> {

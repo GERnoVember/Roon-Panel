@@ -110,13 +110,29 @@ fn run(cmd: &str, args: &[&str]) -> bool {
     }
 }
 
-fn wait_stopped(svc: &windows_service::service::Service) {
+/// Dienst anhalten und warten, bis er beendet ist. Hängt er (die Version vom 18.12. wartete beim
+/// Beenden auf offene Verbindungen der Seite, z. B. ein offenes iPad), wird der Prozess beendet.
+fn stop_and_wait(svc: &windows_service::service::Service) {
+    let pid = svc.query_status().ok().and_then(|s| s.process_id);
+    let _ = svc.stop();
     let start = Instant::now();
-    while start.elapsed() < Duration::from_secs(20) {
+    while start.elapsed() < Duration::from_secs(8) {
         match svc.query_status() {
             Ok(s) if s.current_state == ServiceState::Stopped => return,
             Ok(_) => std::thread::sleep(Duration::from_millis(300)),
             Err(_) => return,
+        }
+    }
+    if let Some(pid) = pid {
+        println!("Alte Version reagiert nicht – wird beendet …");
+        let _ = run("taskkill", &["/F", "/PID", &pid.to_string()]);
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(10) {
+            match svc.query_status() {
+                Ok(s) if s.current_state == ServiceState::Stopped => return,
+                Ok(_) => std::thread::sleep(Duration::from_millis(300)),
+                Err(_) => return,
+            }
         }
     }
 }
@@ -180,7 +196,9 @@ pub fn install(port: Option<u16>) -> i32 {
         Ok(()) => 0,
         Err(e) => {
             eprintln!("Einrichten fehlgeschlagen: {e}");
-            eprintln!("Bitte die Eingabeaufforderung „Als Administrator“ öffnen und erneut versuchen.");
+            if e.contains("os error 5") || e.contains("Zugriff verweigert") || e.contains("Access is denied") {
+                eprintln!("Bitte die Eingabeaufforderung „Als Administrator“ öffnen und erneut versuchen.");
+            }
             1
         }
     }
@@ -196,8 +214,7 @@ fn install_inner(port: Option<u16>) -> Result<(), String> {
     if let Some(svc) = &existing {
         if svc.query_status().map(|s| s.current_state != ServiceState::Stopped).unwrap_or(false) {
             println!("Vorhandenen Dienst anhalten …");
-            let _ = svc.stop();
-            wait_stopped(svc);
+            stop_and_wait(svc);
         }
     }
 
@@ -295,8 +312,7 @@ pub fn uninstall() -> i32 {
             .open_service(NAME, ServiceAccess::QUERY_STATUS | ServiceAccess::STOP | ServiceAccess::DELETE)
             .map_err(|e| format!("Dienst nicht gefunden: {e}"))?;
         if svc.query_status().map(|s| s.current_state != ServiceState::Stopped).unwrap_or(false) {
-            let _ = svc.stop();
-            wait_stopped(&svc);
+            stop_and_wait(&svc);
         }
         svc.delete().map_err(|e| format!("Dienst entfernen: {e}"))?;
         Ok(())
