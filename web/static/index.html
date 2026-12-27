@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Roon Panel">
+<meta name="theme-color" content="#17151c">
+<title>Roon Panel</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="bg"></div>
+
+<main id="panel" hidden>
+  <div id="art">
+    <img id="cover" alt="">
+    <div id="cover-ph"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/></svg></div>
+  </div>
+  <div id="side">
+    <div id="meta">
+      <div id="title" class="line"></div>
+      <div id="artist" class="line"></div>
+      <div id="album" class="line"></div>
+    </div>
+    <div id="rating"></div>
+    <div id="time">
+      <span id="pos">0:00</span>
+      <div id="bar"><div id="bar-fill"></div></div>
+      <span id="len"></span>
+    </div>
+    <div id="controls">
+      <button id="prev" class="ctl" aria-label="Zurück"><svg viewBox="0 0 24 24"><path d="M6 5h2v14H6zM20 5v14L9 12z"/></svg></button>
+      <button id="play" class="ctl big" aria-label="Wiedergabe"><svg viewBox="0 0 24 24"><path id="play-icon" d="M8 5v14l11-7z"/></svg></button>
+      <button id="next" class="ctl" aria-label="Weiter"><svg viewBox="0 0 24 24"><path d="M16 5h2v14h-2zM4 5v14l11-7z"/></svg></button>
+    </div>
+    <div id="volume">
+      <button id="vol-down" class="ctl small" aria-label="Leiser"><svg viewBox="0 0 24 24"><path d="M5 11h14v2H5z"/></svg></button>
+      <input id="vol" type="range" min="0" max="1000" value="0" aria-label="Lautstärke">
+      <button id="vol-up" class="ctl small" aria-label="Lauter"><svg viewBox="0 0 24 24"><path d="M11 5h2v6h6v2h-6v6h-2v-6H5v-2h6z"/></svg></button>
+      <button id="vol-val" aria-label="Stumm"></button>
+    </div>
+  </div>
+  <nav id="bottom">
+    <button id="zone-btn" class="pill"><svg viewBox="0 0 24 24"><path d="M7 2h10a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2zm5 9a4 4 0 1 0 0 8 4 4 0 0 0 0-8zm0 2a2 2 0 1 1 0 4 2 2 0 0 1 0-4zM12 4a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3z"/></svg><span id="zone-name"></span></button>
+    <button id="queue-btn" class="pill" aria-label="Wiedergabeliste"><svg viewBox="0 0 24 24"><path d="M3 5h14v2H3zm0 4h14v2H3zm0 4h9v2H3zm12 0 6 4-6 4z"/></svg><span>Liste</span></button>
+  </nav>
+</main>
+
+<div id="message" class="center">
+  <div id="msg-title">Verbinde …</div>
+  <div id="msg-text"></div>
+</div>
+
+<section id="sheet" hidden>
+  <div id="sheet-card">
+    <header><span id="sheet-title"></span><span id="sheet-detail"></span><button id="sheet-close" aria-label="Schließen">✕</button></header>
+    <div id="sheet-list"></div>
+  </div>
+</section>
+
+<div id="toast" hidden></div>
+<script src="app.js"></script>
+</body>
+</html>
