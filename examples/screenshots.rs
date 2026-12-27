@@ -70,7 +70,7 @@ fn main() {
     let played = |t: &str, r: RowRating| ListRow { text: t.into(), detail: String::new(), marked: false, enabled: true, rating: Some(r), dim: true };
     let mut rows: Vec<ListRow> = vec![
         played("Harbour Bells – Aurora Ensemble", RowRating::Stars(Some(8), false)),
-        played("Paper Moons – Mira Holt", RowRating::NotInLibrary),
+        played("Paper Moons – Mira Holt", RowRating::NotInLibrary(Some("TIDAL"))),
         played("Glass Harbour – Aurora Ensemble", RowRating::Stars(Some(7), false)),
     ];
     rows.extend(

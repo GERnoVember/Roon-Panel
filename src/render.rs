@@ -517,7 +517,8 @@ pub fn button_rect(h: Hit) -> Option<(f32, f32, f32, f32)> {
 pub enum RatingView {
     Hidden,
     Loading,
-    NotInLibrary,
+    /// Nicht in der Bibliothek: Streaminganbieter (falls bekannt) statt Sternen
+    NotInLibrary(Option<&'static str>),
     Stars(Option<u8>),
 }
 
@@ -1050,9 +1051,9 @@ impl Renderer {
         let cy = STAR_Y * s;
         match r {
             RatingView::Hidden => {}
-            RatingView::NotInLibrary => {
+            RatingView::NotInLibrary(source) => {
                 if let Some(f) = &self.fonts {
-                    let t = "nicht in Bibliothek";
+                    let t = source.unwrap_or("nicht in Bibliothek");
                     let px = 10.5 * s;
                     let w = f.measure(t, 0, px);
                     let cx = (COVER_X + COVER / 2.0) * s;
@@ -1173,7 +1174,8 @@ pub struct ListRow {
 pub enum RowRating {
     /// Bewertung in halben Sternen (None = keine); busy = wird gerade gespeichert
     Stars(Option<u8>, bool),
-    NotInLibrary,
+    /// Nicht in der Bibliothek: Streaminganbieter (falls bekannt)
+    NotInLibrary(Option<&'static str>),
     Unknown,
 }
 
@@ -1335,9 +1337,12 @@ impl Renderer {
                         let preview = v.star_hover.filter(|(r, _)| *r == idx && !busy).map(|(_, k)| k);
                         draw_stars(&mut pm, x0, ROW_STAR_DX, cy, ROW_STAR_R, s, val.unwrap_or(0), preview, busy);
                     }
-                    RowRating::NotInLibrary | RowRating::Unknown => {
+                    RowRating::NotInLibrary(_) | RowRating::Unknown => {
                         if let Some(f) = &self.fonts {
-                            let t = if rr == RowRating::NotInLibrary { "nicht in Bibliothek" } else { "–" };
+                            let t = match rr {
+                                RowRating::NotInLibrary(src) => src.unwrap_or("nicht in Bibliothek"),
+                                _ => "–",
+                            };
                             let w = f.measure(t, 0, 10.5 * s);
                             f.draw(&mut pm, t, 0, 10.5 * s, right - w, y0 + 19.5 * s, f32::MAX, fg, 0.4);
                         }

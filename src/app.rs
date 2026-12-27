@@ -560,6 +560,7 @@ enum Cmd {
     Autostart,
     Demo,
     OpenFolder,
+    About,
     Quit,
 }
 
@@ -978,7 +979,7 @@ impl App {
         if target > 0.0 && self.anim.value <= 0.0 {
             self.anim.value = 0.0;
             let stale = self.rating_read.is_none_or(|t| t.elapsed() > Duration::from_secs(20));
-            if stale && !self.rating_busy && matches!(self.rating_view, RatingView::Stars(_) | RatingView::NotInLibrary) {
+            if stale && !self.rating_busy && matches!(self.rating_view, RatingView::Stars(_) | RatingView::NotInLibrary(_)) {
                 self.request_rating();
             }
             self.redraw();
@@ -1634,7 +1635,7 @@ impl App {
                     }
                     let busy = it.library_id.is_some_and(|id| self.history_busy.contains(&id));
                     let rating = match it.rating {
-                        Some(RatingState::NotInLibrary) => RowRating::NotInLibrary,
+                        Some(RatingState::NotInLibrary(src)) => RowRating::NotInLibrary(src),
                         Some(RatingState::Rated(r)) => RowRating::Stars(r, busy),
                         None => RowRating::Unknown,
                     };
@@ -1661,7 +1662,7 @@ impl App {
                     }
                     let busy = u.library_id.is_some_and(|id| busy.contains(&id));
                     let rating = match u.rating {
-                        Some(RatingState::NotInLibrary) => RowRating::NotInLibrary,
+                        Some(RatingState::NotInLibrary(src)) => RowRating::NotInLibrary(src),
                         Some(RatingState::Rated(r)) => RowRating::Stars(r, busy),
                         None => RowRating::Unknown,
                     };
@@ -1681,7 +1682,7 @@ impl App {
                     }
                     let busy = u.library_id.is_some_and(|id| self.history_busy.contains(&id));
                     let rating = match u.rating {
-                        Some(RatingState::NotInLibrary) => RowRating::NotInLibrary,
+                        Some(RatingState::NotInLibrary(src)) => RowRating::NotInLibrary(src),
                         Some(RatingState::Rated(r)) => RowRating::Stars(r, busy),
                         None => RowRating::Unknown,
                     };
@@ -2025,7 +2026,7 @@ impl App {
         }
         let was_busy = std::mem::take(&mut self.rating_busy);
         match res {
-            Ok(RatingState::NotInLibrary) => self.rating_view = RatingView::NotInLibrary,
+            Ok(RatingState::NotInLibrary(src)) => self.rating_view = RatingView::NotInLibrary(src),
             Ok(RatingState::Rated(r)) => {
                 self.rating_view = RatingView::Stars(r);
                 if was_busy {
@@ -2618,6 +2619,7 @@ impl App {
             add(root, "Mit Windows starten", Some(Cmd::Autostart), autostart_enabled(), false, true);
             add(root, "Demo-Modus (ohne Roon)", Some(Cmd::Demo), self.demo.is_some(), false, true);
             add(root, "Einstellungsordner öffnen", Some(Cmd::OpenFolder), false, false, true);
+            add(root, &format!("Info (Version {})", env!("CARGO_PKG_VERSION")), Some(Cmd::About), false, false, true);
             sep(root);
             add(root, "Beenden", Some(Cmd::Quit), false, false, true);
             (root, cmds)
@@ -2672,6 +2674,10 @@ impl App {
                 unsafe {
                     ShellExecuteW(None, w!("open"), PCWSTR(d.as_ptr()), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
                 }
+                return;
+            }
+            Cmd::About => {
+                show_about();
                 return;
             }
             Cmd::Quit => {
@@ -2870,6 +2876,25 @@ unsafe extern "system" fn ctrl_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
 }
 
 // ---------------------------------------------------------------- Start
+
+const PROJECT_URL: &str = "https://github.com/GERnoVember/Roon-Panel";
+
+/// Info-Fenster mit Versionsnummer; „Ja“ öffnet die Projektseite.
+fn show_about() {
+    let text = format!(
+        "{APP_NAME}\nVersion {}\n\nAnzeige und Bewertung des laufenden Titels in Roon.\nLizenz: MIT\n\n{PROJECT_URL}\n\nProjektseite im Browser öffnen?",
+        env!("CARGO_PKG_VERSION")
+    );
+    let t = wide(&text);
+    let c = wide(&format!("Info – {APP_NAME}"));
+    unsafe {
+        let r = MessageBoxW(None, PCWSTR(t.as_ptr()), PCWSTR(c.as_ptr()), MB_YESNO | MB_ICONINFORMATION | MB_SETFOREGROUND | MB_TOPMOST);
+        if r == IDYES {
+            let u = wide(PROJECT_URL);
+            ShellExecuteW(None, w!("open"), PCWSTR(u.as_ptr()), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
+        }
+    }
+}
 
 fn fatal(text: &str) {
     let t = wide(text);

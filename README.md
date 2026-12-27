@@ -55,7 +55,7 @@ The menus (tray and panel) are in German.
 | Volume | Drag or click the slider, the speaker icon mutes, the mouse wheel over the panel changes the volume. Devices without a fixed value show −/+. Grouped zones are adjusted proportionally. |
 | Stars below the cover | Track rating, see [Star rating](#star-rating) |
 | Left edge | **Pin** (top): upright = always visible, tilted = hide automatically. **Monitor** (bottom): choose the screen |
-| Right edge | **Queue** (top): the last 20 played tracks with their stars (rate them afterwards), then the upcoming tracks – a click plays from there. **Output** (bottom): choose the zone whose information the panel shows |
+| Right edge | **Queue** (top): the last 20 played tracks that are still in the zone's queue, with their stars (rate them afterwards), then the upcoming tracks – albums further down are unfolded track by track; a click jumps straight to a track. **Output** (bottom): choose the zone whose information the panel shows |
 
 The buttons on the left and right only appear when the mouse reaches that edge: the card then grows
 on that side (near the screen edge it moves inwards a little). A hairline at the card edge marks the
@@ -73,14 +73,17 @@ desktop app itself uses (TCP port 9332 on the Core):
 - A click on the left half of a star sets a half star, on the right half a full one. Any other
   "Rating:" tag is removed from the track; a click on the current rating removes it. Missing tags
   are created the first time they are needed.
-- The queue list also shows the **last 20 played tracks** from Roon's play history (also from other
-  zones or from before the panel was started) with their stars, so tracks can be rated afterwards.
-  Before changing such a track, the panel checks its title and length against the library.
-- A click on a played track jumps back to it: the panel pauses, presses "previous" step by step
-  until that track plays (checking after every step, at most 20 steps) and resumes. This only works
-  while the track is still in the zone's current queue; otherwise a short notice appears.
-- **The panel never adds anything to your library.** Tracks that are not in the library show
-  "nicht in Bibliothek" (not in library) instead of stars, and nothing is changed.
+- The queue list also shows the **last 20 played tracks** that are still in the zone's queue (newest
+  first; tracks played for less than 5 seconds and duplicates are left out) with their stars, so
+  tracks can be rated afterwards. All tracks of the playing entry and of the next entries (albums
+  unfolded track by track, like "Show movements" in Roon) have stars too. Before changing such a
+  track, the panel checks its title and length against the library.
+- A click on a track in the list jumps straight to it in the queue. Before that, the panel checks
+  that the same track is still at that position; if the jump fails, a short notice appears and
+  playback is not changed.
+- **The panel never adds anything to your library.** Tracks that are not in the library show the
+  streaming service (e.g. TIDAL or Qobuz) instead of stars, or "nicht in Bibliothek" (not in library)
+  if Roon does not report one, and nothing is changed.
 - Before changing anything, the panel checks that the track playing in the Core is the one it shows
   (title, and length if known). Otherwise it does nothing.
 - Each action opens a short connection to the Core and closes it again right away. Every step is

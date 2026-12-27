@@ -1277,8 +1277,9 @@ pub fn parse_rating(tag_name: &str) -> Option<u8> {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RatingState {
-    /// Titel liegt nicht in der Bibliothek – keine Bewertung möglich
-    NotInLibrary,
+    /// Titel liegt nicht in der Bibliothek – keine Bewertung möglich.
+    /// Enthält den Streaminganbieter (z. B. „TIDAL“), falls Roon ihn mitliefert.
+    NotInLibrary(Option<&'static str>),
     /// Bewertung in halben Sternen 1..=10 (None = keine)
     Rated(Option<u8>),
 }
@@ -1308,6 +1309,8 @@ struct Ctx {
     profile: u64,
     /// Bibliotheksobjekt des Titels (None = nicht in der Bibliothek)
     target: Option<u64>,
+    /// Streaminganbieter des laufenden Titels, falls bekannt
+    source: Option<&'static str>,
 }
 
 /// Verbinden und den laufenden Titel der Zone auf sein Bibliotheksobjekt abbilden.
@@ -1329,8 +1332,12 @@ fn open_track(host: &str, core_id: &str, zone_hex: &str, expect: &Expect, log: i
         log(&format!("intern: anderer Titel läuft ({:?} statt {:?}) – nichts getan", t.title, expect.title));
         return Err("anderer Titel läuft".into());
     }
+    let source = content_source(&obj);
     let Some(lib_id) = t.library_track_id else {
-        return Ok(Ctx { s, library, profile, target: None });
+        if source.is_none() {
+            log(&format!("intern: Streaminganbieter unbekannt: {}", describe(&obj)));
+        }
+        return Ok(Ctx { s, library, profile, target: None, source });
     };
     let target = if Some(lib_id) == t.track_id {
         t.oid
@@ -1348,7 +1355,7 @@ fn open_track(host: &str, core_id: &str, zone_hex: &str, expect: &Expect, log: i
         s.pump_until(Duration::from_secs(5), |s| s.graph.objects.get(&oid).is_some_and(|o| o.populated))?;
         oid
     };
-    Ok(Ctx { s, library, profile, target: Some(target) })
+    Ok(Ctx { s, library, profile, target: Some(target), source })
 }
 
 impl Session {
@@ -1421,7 +1428,7 @@ fn rating_of(tags: &[(u64, String)]) -> Option<u8> {
 pub fn read_rating(host: &str, core_id: &str, zone_hex: &str, expect: &Expect, log: impl Fn(&str) + Send + Clone + 'static) -> Result<RatingState, String> {
     let mut c = open_track(host, core_id, zone_hex, expect, log.clone())?;
     let Some(target) = c.target else {
-        return Ok(RatingState::NotInLibrary);
+        return Ok(RatingState::NotInLibrary(c.source));
     };
     let tags = c.s.track_tags(target)?;
     let r = rating_of(&tags);
@@ -1435,7 +1442,7 @@ pub fn set_rating(host: &str, core_id: &str, zone_hex: &str, expect: &Expect, st
     let mut c = open_track(host, core_id, zone_hex, expect, log.clone())?;
     let Some(target) = c.target else {
         log("intern: nicht in der Bibliothek – Bewertung nicht gesetzt");
-        return Ok(RatingState::NotInLibrary);
+        return Ok(RatingState::NotInLibrary(c.source));
     };
     apply_rating(&mut c.s, c.library, c.profile, target, &expect.title, stars, &log)
 }
@@ -1699,6 +1706,7 @@ fn qitem(s: &Session, q: &QTrack) -> Option<HistoryItem> {
         album: album.and_then(|a| a.str_field("Title")).unwrap_or("").to_string(),
         length: val_int(t.field("LengthSeconds")).map(|l| l as f64),
         library_id: library_id_of(t),
+        source: content_source(t),
         rating: None,
         queue_pos: Some(q.pos),
     })
@@ -1772,7 +1780,7 @@ pub fn read_queue_played(host: &str, core_id: &str, zone_hex: &str, _zone_name: 
     // Bewertungen für gespielte Titel und alle Titel des laufenden Eintrags
     for it in zq.played.iter_mut().chain(zq.current.iter_mut()).chain(zq.upcoming.iter_mut()) {
         let Some(lib_id) = it.library_id else {
-            it.rating = Some(RatingState::NotInLibrary);
+            it.rating = Some(RatingState::NotInLibrary(it.source));
             continue;
         };
         match s.library_track(library, lib_id).and_then(|t| s.track_tags(t)) {
@@ -1784,7 +1792,7 @@ pub fn read_queue_played(host: &str, core_id: &str, zone_hex: &str, _zone_name: 
     let mut budget = MAX_RATED_ITEM_TRACKS;
     for it in zq.items.iter_mut().flat_map(|(_, ts)| ts.iter_mut()) {
         let Some(lib_id) = it.library_id else {
-            it.rating = Some(RatingState::NotInLibrary);
+            it.rating = Some(RatingState::NotInLibrary(it.source));
             continue;
         };
         if budget == 0 {
@@ -1865,6 +1873,8 @@ pub struct HistoryItem {
     pub length: Option<f64>,
     /// Bibliotheks-ID des Titels (None = nicht in der Bibliothek)
     pub library_id: Option<i64>,
+    /// Streaminganbieter (nur bei Titeln außerhalb der Bibliothek von Bedeutung)
+    pub source: Option<&'static str>,
     /// Bewertung; None = konnte nicht gelesen werden
     pub rating: Option<RatingState>,
     /// EXPERIMENTELL: Position in Roons Wiedergabeliste der Zone (Eintrag, Titel) – nur bei
@@ -1927,6 +1937,30 @@ fn dotnet_to_unix_ms(raw: i64) -> i64 {
     (ticks - 621_355_968_000_000_000) / 10_000
 }
 
+/// Streaminganbieter eines Titels. Roon liefert ihn im Feld „ContentSource“
+/// (Aufzählung MediaSource, Bitwerte); notfalls verrät ihn „DebugType“.
+pub fn content_source(t: &Obj) -> Option<&'static str> {
+    const NAMES: [(i64, &str); 7] = [
+        (128, "TIDAL"),
+        (256, "Qobuz"),
+        (2048, "KKBOX"),
+        (4096, "nugs.net"),
+        (32, "iHeartRadio"),
+        (1024, "Hiro"),
+        (512, "Streaming"),
+    ];
+    if let Some(v) = val_int(t.field("ContentSource")).or_else(|| val_int(t.field("Source"))) {
+        if let Some((_, n)) = NAMES.iter().find(|(bit, _)| v & bit != 0) {
+            return Some(n);
+        }
+    }
+    let d = t.str_field("DebugType").unwrap_or("").to_lowercase();
+    [("tidal", "TIDAL"), ("qobuz", "Qobuz"), ("kkbox", "KKBOX"), ("nugs", "nugs.net")]
+        .iter()
+        .find(|(k, _)| d.contains(k))
+        .map(|(_, n)| *n)
+}
+
 fn library_id_of(t: &Obj) -> Option<i64> {
     if let Some(id) = val_int(t.field("LibraryTrackId")) {
         return Some(id);
@@ -1985,7 +2019,7 @@ pub fn read_history_for(host: &str, core_id: &str, limit: usize, zone: Option<(&
     // Bewertungen über das Bibliotheksobjekt lesen (wie beim laufenden Titel)
     for it in items.iter_mut() {
         let Some(lib_id) = it.library_id else {
-            it.rating = Some(RatingState::NotInLibrary);
+            it.rating = Some(RatingState::NotInLibrary(it.source));
             continue;
         };
         match s.library_track(library, lib_id).and_then(|t| s.track_tags(t)) {
@@ -2088,6 +2122,7 @@ fn read_history_pages(s: &mut Session, query: u64, limit: usize, zone: Option<(&
             album: album.and_then(|a| a.str_field("Title")).unwrap_or("").to_string(),
             length: val_int(t.field("LengthSeconds")).map(|l| l as f64),
             library_id: library_id_of(t),
+            source: content_source(t),
             rating: None,
             queue_pos: None,
         });
