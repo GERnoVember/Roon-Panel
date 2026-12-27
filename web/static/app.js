@@ -220,11 +220,52 @@ function renderTime() {
   let seek = z.seek;
   if (seek != null && z.state === 'playing' && z._seekAt) seek += (performance.now() - z._seekAt) / 1000;
   if (len) seek = Math.min(seek || 0, len);
+  if (S.seekDrag != null && len) seek = S.seekDrag * len;
   $('time').style.visibility = z.track ? 'visible' : 'hidden';
   $('pos').textContent = seek != null ? fmt(seek) : '';
   $('len').textContent = len ? fmt(len) : '';
   $('bar').style.visibility = len ? 'visible' : 'hidden';
   $('bar-fill').style.width = len ? `${Math.min(100, (100 * (seek || 0)) / len)}%` : '0';
+}
+
+// ------------------------------------------------------------------ Springen im Titel (Fortschrittsbalken)
+
+function barFrac(e) {
+  const r = $('bar-track').getBoundingClientRect();
+  return Math.min(1, Math.max(0, (e.clientX - r.left) / r.width));
+}
+
+function bindSeek() {
+  const bar = $('bar');
+  bar.addEventListener('pointerdown', (e) => {
+    const z = cur();
+    if (!z || !z.track || !z.track.length) return;
+    bar.setPointerCapture(e.pointerId);
+    bar.classList.add('drag');
+    S.seekDrag = barFrac(e);
+    renderTime();
+  });
+  bar.addEventListener('pointermove', (e) => {
+    if (S.seekDrag == null) return;
+    S.seekDrag = barFrac(e);
+    renderTime();
+  });
+  const end = (e, send) => {
+    if (S.seekDrag == null) return;
+    const f = barFrac(e);
+    S.seekDrag = null;
+    bar.classList.remove('drag');
+    const z = cur();
+    if (send && z && z.track && z.track.length) {
+      const secs = Math.round(f * z.track.length);
+      // sofort anzeigen, Roon bestätigt mit dem nächsten Fortschritt
+      z.seek = secs; z._seekAt = performance.now();
+      api({ cmd: 'seek', zone: z.id, seconds: secs });
+    }
+    renderTime();
+  };
+  bar.addEventListener('pointerup', (e) => end(e, true));
+  bar.addEventListener('pointercancel', (e) => end(e, false));
 }
 
 // ------------------------------------------------------------------ Sterne
@@ -606,5 +647,6 @@ function bind() {
 }
 
 bind();
+bindSeek();
 connect();
 wakeLock();
