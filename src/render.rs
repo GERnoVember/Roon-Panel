@@ -402,6 +402,8 @@ pub enum Hit {
     Monitor,
     /// Textzeile 0 = Titel, 1 = Interpret, 2 = Album (für den Lauftext)
     Line(u8),
+    /// Zeitzeile mit Fortschrittsbalken (Klick springt im Titel)
+    Progress,
     /// Stern 1–5
     Star(u8),
     /// Rand-Spalte links/rechts (ohne Button) – blendet die Buttons ein
@@ -481,6 +483,10 @@ pub fn hit_test(x: f32, y: f32, text_off: f32, cols: [f32; 2]) -> Hit {
     }
     if inside(VOL_X0 - 6.0, CTL_Y - 12.0, VOL_X1 - VOL_X0 + 12.0, 24.0) {
         return Hit::Volume; // bzw. −/+ bei Geräten ohne festen Wert, siehe vol_button_hit
+    }
+    // Zeitzeile (gibt es nur, wenn die Textzeilen nicht verschoben sind)
+    if text_off == 0.0 && inside(TEXT_X, TIME_B - 12.0, TEXT_R - TEXT_X, 18.0) {
+        return Hit::Progress;
     }
     for (i, b) in [TITLE_B, ARTIST_B, ALBUM_B].into_iter().enumerate() {
         if inside(TEXT_X, b + text_off - 15.0, TEXT_R - TEXT_X, 20.0) {
@@ -570,6 +576,8 @@ pub struct Renderer {
     base: Option<((u32, u32, u32), Pixmap)>,
     cover: Option<(String, u32, Pixmap)>,
     list_base: Option<((u32, u32), Pixmap)>,
+    /// Lage des Fortschrittsbalkens beim letzten Zeichnen (logische x-Werte), None = kein Balken
+    progress_x: Option<(f32, f32)>,
 }
 
 pub fn size_for(scale: f32) -> (u32, u32) {
@@ -814,7 +822,7 @@ fn card_with_shadow(w: u32, h: u32, x0: f32, cw: f32, card_h: f32, s: f32) -> Pi
 
 impl Renderer {
     pub fn new(fonts: Option<Fonts>) -> Self {
-        Self { fonts, base: None, cover: None, list_base: None }
+        Self { fonts, base: None, cover: None, list_base: None, progress_x: None }
     }
 
     fn base(&mut self, s: f32, x0: f32, x1: f32) -> Pixmap {
@@ -991,6 +999,7 @@ impl Renderer {
         }
 
         // Zeitzeile: Position | Balken | Länge
+        self.progress_x = None;
         if has_row {
             let tpx = 11.0 * s;
             let base = TIME_B * s;
@@ -1018,7 +1027,9 @@ impl Renderer {
                 let h = (3.0 * s).max(2.0);
                 let y = base - 4.0 * s - h / 2.0;
                 if bw > 10.0 {
-                    fill(&mut pm, &rrect(bx, y, bw, h, h / 2.0), &paint(255, 255, 255, 38));
+                    self.progress_x = Some((bx / s, (bx + bw) / s));
+                    let hover = v.hover == Hit::Progress;
+                    fill(&mut pm, &rrect(bx, y, bw, h, h / 2.0), &paint(255, 255, 255, if hover { 70 } else { 38 }));
                     let fw = bw * (elapsed / len).clamp(0.0, 1.0) as f32;
                     if fw >= h {
                         let a = if v.paused { 130 } else { 255 };
@@ -1032,6 +1043,12 @@ impl Renderer {
         }
         let _ = Color::TRANSPARENT;
         pm
+    }
+
+    /// Anteil 0..1 auf dem Fortschrittsbalken für eine x-Position (logisch); None = kein Balken
+    pub fn progress_frac(&self, x: f32) -> Option<f32> {
+        let (x0, x1) = self.progress_x?;
+        (x1 > x0).then(|| ((x - x0) / (x1 - x0)).clamp(0.0, 1.0))
     }
 
     /// Überlänge (logische Pixel) einer Textzeile; > 0 heißt: Lauftext möglich

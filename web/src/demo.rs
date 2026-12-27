@@ -131,6 +131,7 @@ pub fn spawn(notify: Notify, mut rx: UnboundedReceiver<Req>) {
                     g.d.jump(id);
                     new_i = Some(id as usize);
                 }
+                Req::SeekTo(_, secs) => g.d.seek_to(secs),
             }
             note_change(&mut g, before, new_i);
             notify(Msg::Zone(g.d.zone()));

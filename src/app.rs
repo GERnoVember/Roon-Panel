@@ -1271,6 +1271,7 @@ impl App {
         match h {
             Hit::Prev | Hit::PlayPause | Hit::Next if zone.is_none() => Hit::Card,
             Hit::Star(_) if !matches!(self.rating_view, RatingView::Stars(_)) || self.rating_busy => Hit::Card,
+            Hit::Progress if self.seek_target(x).is_none() => Hit::Card,
             Hit::Mute | Hit::Volume => match zone.and_then(|z| z.outputs.first()) {
                 None => Hit::Card,
                 Some(o) if h == Hit::Volume && o.kind == VolKind::Incremental => render::vol_button_hit(x),
@@ -1317,6 +1318,33 @@ impl App {
             self.upsert(z);
         }
         self.refresh();
+    }
+
+    /// Zielposition (Sekunden) für einen Klick auf den Fortschrittsbalken bei x (logisch)
+    fn seek_target(&self, x: f32) -> Option<f64> {
+        let z = &self.current_entry()?.z;
+        let len = z.track.as_ref()?.length.filter(|l| *l > 0.0)?;
+        z.seek?;
+        let f = self.renderer.progress_frac(x)?;
+        Some(len * f as f64)
+    }
+
+    fn seek_click(&mut self, lp: LPARAM) {
+        let (x, _) = self.lp_logical(lp);
+        let Some(secs) = self.seek_target(x) else { return };
+        if let Some(d) = self.demo.as_mut() {
+            d.seek_to(secs);
+            self.demo_changed();
+            return;
+        }
+        let Some(id) = self.current.clone() else { return };
+        // sofort anzeigen, Roon bestätigt per Seek-Nachricht
+        if let Some(e) = self.zones.iter_mut().find(|e| e.z.id == id) {
+            e.z.seek = Some(secs);
+            e.seek_at = Instant::now();
+        }
+        let _ = self.req_tx.send(Req::SeekTo(id, secs));
+        self.redraw();
     }
 
     fn control(&mut self, c: Ctl) {
@@ -1535,6 +1563,7 @@ impl App {
                 self.cancel_jump();
                 self.control(Ctl::Prev)
             }
+            Hit::Progress => self.seek_click(lp),
             Hit::PlayPause => {
                 self.cancel_jump();
                 self.control(Ctl::PlayPause)

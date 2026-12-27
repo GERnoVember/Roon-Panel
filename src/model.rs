@@ -140,6 +140,8 @@ pub enum Req {
     Queue(String),
     /// Zone, Queue-Eintrag
     PlayFromHere(String, u64),
+    /// Zone, Position im laufenden Titel (Sekunden, absolut)
+    SeekTo(String, f64),
 }
 
 /// Formatiert Sekunden als m:ss bzw. h:mm:ss.

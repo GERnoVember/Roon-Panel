@@ -108,6 +108,11 @@ impl Demo {
             .collect()
     }
 
+    /// Springt an eine Stelle im laufenden Titel (Sekunden).
+    pub fn seek_to(&mut self, secs: f64) {
+        self.seek = secs.clamp(0.0, LEN - 1.0);
+    }
+
     /// Springt zu einem Eintrag der Wiedergabeliste.
     pub fn jump(&mut self, id: u64) {
         self.i = id as usize;

@@ -225,6 +225,15 @@ async fn run(notify: Notify, mut req_rx: UnboundedReceiver<Req>, state_path: Pat
                         }
                         continue;
                     }
+                    Req::SeekTo(zone, secs) => {
+                        if let Some(c) = &c {
+                            let secs = secs.max(0.0).round() as i64;
+                            if let Err(e) = c.transport().seek(&zone, roon_api::SeekMode::Absolute, secs).await {
+                                crate::log::log(&format!("Springen im Titel: {e}"));
+                            }
+                        }
+                        continue;
+                    }
                     Req::Mute(outs, on) => {
                         if let Some(c) = &c {
                             let how = if on { roon_api::MuteAction::Mute } else { roon_api::MuteAction::Unmute };
@@ -287,6 +296,7 @@ async fn run(notify: Notify, mut req_rx: UnboundedReceiver<Req>, state_path: Pat
                         | Req::Volume(..)
                         | Req::VolumeStep(..)
                         | Req::Mute(..)
+                        | Req::SeekTo(..)
                         | Req::ReadRating { .. }
                         | Req::SetRating { .. }
                         | Req::History(_)

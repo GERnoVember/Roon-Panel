@@ -215,7 +215,7 @@ fn fail(notify: &Notify, req: Req, e: &str) {
         Req::JumpQueue { expect, .. } => notify(Msg::JumpQueue(expect, Err(e))),
         Req::SetHistoryRating { library_id, .. } => notify(Msg::HistoryRating(library_id, Err(e))),
         Req::Queue(zone) => notify(Msg::Queue(zone, Err(e))),
-        Req::Control(..) | Req::Volume(_) | Req::VolumeStep(..) | Req::Mute(..) | Req::PlayFromHere(..) => {}
+        Req::Control(..) | Req::Volume(_) | Req::VolumeStep(..) | Req::Mute(..) | Req::PlayFromHere(..) | Req::SeekTo(..) => {}
     }
 }
 
