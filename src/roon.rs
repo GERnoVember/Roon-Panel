@@ -145,7 +145,7 @@ async fn run(notify: Notify, mut req_rx: UnboundedReceiver<Req>, state_path: Pat
         let core_addr = core_addr.clone();
         tokio::spawn(async move {
             while let Some(req) = req_rx.recv().await {
-                if matches!(req, Req::ReadRating { .. } | Req::SetRating { .. } | Req::History(_) | Req::SetHistoryRating { .. }) {
+                if matches!(req, Req::ReadRating { .. } | Req::SetRating { .. } | Req::History(_) | Req::SetHistoryRating { .. } | Req::QueuePlayed(..) | Req::JumpQueue { .. }) {
                     let addr = core_addr.lock().ok().and_then(|g| g.clone());
                     let notify = notify.clone();
                     tokio::task::spawn_blocking(move || {
@@ -154,6 +154,16 @@ async fn run(notify: Notify, mut req_rx: UnboundedReceiver<Req>, state_path: Pat
                         let msg = match (req, addr) {
                             (Req::History(n), Some((host, id))) => Msg::History(crate::internal::read_history(&host, &id, n, log)),
                             (Req::History(_), None) => Msg::History(Err("Roon Core noch nicht gefunden".to_string())),
+                            (Req::QueuePlayed(zone, _, _), None) => Msg::ZoneQueue(zone, Err("Roon Core noch nicht gefunden".to_string())),
+                            (Req::QueuePlayed(zone, name, n), Some((host, id))) => {
+                                let r = crate::internal::read_queue_played(&host, &id, &zone, &name, n, log);
+                                Msg::ZoneQueue(zone, r)
+                            }
+                            (Req::JumpQueue { zone, pos, expect }, Some((host, id))) => {
+                                let r = crate::internal::jump_queue(&host, &id, &zone, pos, &expect, log);
+                                Msg::JumpQueue(expect, r)
+                            }
+                            (Req::JumpQueue { expect, .. }, None) => Msg::JumpQueue(expect, Err("Roon Core noch nicht gefunden".to_string())),
                             (Req::SetHistoryRating { library_id, expect, stars }, Some((host, id))) => Msg::HistoryRating(
                                 library_id,
                                 crate::internal::set_rating_by_library_id(&host, &id, library_id, &expect, stars, log),
@@ -171,6 +181,8 @@ async fn run(notify: Notify, mut req_rx: UnboundedReceiver<Req>, state_path: Pat
                         match &msg {
                             Msg::Rating(_, Err(e)) | Msg::HistoryRating(_, Err(e)) => crate::log::log(&format!("intern: Bewertung: {e}")),
                             Msg::History(Err(e)) => crate::log::log(&format!("intern: Verlauf: {e}")),
+                            Msg::JumpQueue(_, Err(e)) => crate::log::log(&format!("EXPERIMENTELL Sprung: {e}")),
+                            Msg::ZoneQueue(_, Err(e)) => crate::log::log(&format!("EXPERIMENTELL Wiedergabeliste: {e}")),
                             _ => {}
                         }
                         notify(msg);
@@ -278,7 +290,9 @@ async fn run(notify: Notify, mut req_rx: UnboundedReceiver<Req>, state_path: Pat
                         | Req::ReadRating { .. }
                         | Req::SetRating { .. }
                         | Req::History(_)
-                        | Req::SetHistoryRating { .. } => {}
+                        | Req::SetHistoryRating { .. }
+                        | Req::QueuePlayed(..)
+                        | Req::JumpQueue { .. } => {}
                     }
                 });
             }

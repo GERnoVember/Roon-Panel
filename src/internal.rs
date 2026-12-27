@@ -1277,8 +1277,9 @@ pub fn parse_rating(tag_name: &str) -> Option<u8> {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RatingState {
-    /// Titel liegt nicht in der Bibliothek – keine Bewertung möglich
-    NotInLibrary,
+    /// Titel liegt nicht in der Bibliothek – keine Bewertung möglich.
+    /// Enthält den Streaminganbieter (z. B. „TIDAL“), falls Roon ihn mitliefert.
+    NotInLibrary(Option<&'static str>),
     /// Bewertung in halben Sternen 1..=10 (None = keine)
     Rated(Option<u8>),
 }
@@ -1308,6 +1309,8 @@ struct Ctx {
     profile: u64,
     /// Bibliotheksobjekt des Titels (None = nicht in der Bibliothek)
     target: Option<u64>,
+    /// Streaminganbieter des laufenden Titels, falls bekannt
+    source: Option<&'static str>,
 }
 
 /// Verbinden und den laufenden Titel der Zone auf sein Bibliotheksobjekt abbilden.
@@ -1329,8 +1332,12 @@ fn open_track(host: &str, core_id: &str, zone_hex: &str, expect: &Expect, log: i
         log(&format!("intern: anderer Titel läuft ({:?} statt {:?}) – nichts getan", t.title, expect.title));
         return Err("anderer Titel läuft".into());
     }
+    let source = content_source(&obj);
     let Some(lib_id) = t.library_track_id else {
-        return Ok(Ctx { s, library, profile, target: None });
+        if source.is_none() {
+            log(&format!("intern: Streaminganbieter unbekannt: {}", describe(&obj)));
+        }
+        return Ok(Ctx { s, library, profile, target: None, source });
     };
     let target = if Some(lib_id) == t.track_id {
         t.oid
@@ -1348,7 +1355,7 @@ fn open_track(host: &str, core_id: &str, zone_hex: &str, expect: &Expect, log: i
         s.pump_until(Duration::from_secs(5), |s| s.graph.objects.get(&oid).is_some_and(|o| o.populated))?;
         oid
     };
-    Ok(Ctx { s, library, profile, target: Some(target) })
+    Ok(Ctx { s, library, profile, target: Some(target), source })
 }
 
 impl Session {
@@ -1421,7 +1428,7 @@ fn rating_of(tags: &[(u64, String)]) -> Option<u8> {
 pub fn read_rating(host: &str, core_id: &str, zone_hex: &str, expect: &Expect, log: impl Fn(&str) + Send + Clone + 'static) -> Result<RatingState, String> {
     let mut c = open_track(host, core_id, zone_hex, expect, log.clone())?;
     let Some(target) = c.target else {
-        return Ok(RatingState::NotInLibrary);
+        return Ok(RatingState::NotInLibrary(c.source));
     };
     let tags = c.s.track_tags(target)?;
     let r = rating_of(&tags);
@@ -1435,7 +1442,7 @@ pub fn set_rating(host: &str, core_id: &str, zone_hex: &str, expect: &Expect, st
     let mut c = open_track(host, core_id, zone_hex, expect, log.clone())?;
     let Some(target) = c.target else {
         log("intern: nicht in der Bibliothek – Bewertung nicht gesetzt");
-        return Ok(RatingState::NotInLibrary);
+        return Ok(RatingState::NotInLibrary(c.source));
     };
     apply_rating(&mut c.s, c.library, c.profile, target, &expect.title, stars, &log)
 }
@@ -1479,6 +1486,365 @@ fn apply_rating(s: &mut Session, library: u64, profile: u64, target: u64, title:
     Ok(RatingState::Rated(after))
 }
 
+// ---------------------------------------------------------------- EXPERIMENTELL: Wiedergabeliste der Zone
+//
+// Nicht dokumentiert. Gelesen wird über Zone.NowPlaying (laufender Eintrag der Wiedergabeliste,
+// z. B. ein Album) und seine Titel; gesprungen über Queue::PlayFromHere(TransportTrack).
+// Andere Queue-Methoden (RemoveAll, RemoveItems, MoveItems, …) werden NIE aufgerufen.
+
+const SIG_QUEUE_GET_ITEMS: &str = "Sooloos.Broker.Api.Queue::GetItems(Base.ResultCallback<System.Collections.Generic.IList<Sooloos.Broker.Api.TransportItem>>)";
+/// So viele kommende Einträge werden höchstens aufgeklappt („Zeige Sätze“)
+const MAX_OTHER_ITEMS: usize = 20;
+/// So viele Einträge vor dem laufenden werden nach gespielten Titeln durchsucht
+const PLAYED_ITEMS: usize = 40;
+/// So viele Titel der aufgeklappten Einträge bekommen höchstens ihre Bewertung
+const MAX_RATED_ITEM_TRACKS: usize = 150;
+/// Gesamtzeit für das Laden der Einträge
+const ITEMS_BUDGET: Duration = Duration::from_secs(6);
+const SIG_QUEUE_PLAY_FROM_HERE_TRACK: &str = "Sooloos.Broker.Api.Queue::PlayFromHere(Sooloos.Broker.Api.TransportTrack)";
+
+/// Ein Titel der Wiedergabeliste: (Eintrag, Titel), TransportTrack-Objekt, Titelobjekt, läuft gerade
+struct QTrack {
+    pos: (usize, usize),
+    transport: u64,
+    track: u64,
+    current: bool,
+    /// Zuletzt in dieser Wiedergabeliste gespielt (Unix-ms), falls je gespielt
+    last_played: Option<i64>,
+    seconds_played: i64,
+}
+
+fn qtrack(item_id: usize, ti: usize, tt: u64, to: &Obj) -> Option<QTrack> {
+    let track = val_ref(to.field("Track"))?;
+    let current = matches!(to.field("IsCurrent"), Some(Val::Bool(true)));
+    let last_played = val_int(to.field("LastPlayed")).filter(|v| *v > 0).map(dotnet_to_unix_ms);
+    let seconds_played = val_int(to.field("SecondsPlayed")).unwrap_or(0);
+    Some(QTrack { pos: (item_id, ti), transport: tt, track, current, last_played, seconds_played })
+}
+
+impl Session {
+    fn zone_obj(&self, zone_hex: &str) -> Option<(u64, Obj)> {
+        self.graph
+            .find_type("Zone")
+            .into_iter()
+            .find(|(_, z)| matches!(z.field("ZoneId"), Some(Val::Bytes(b)) if hex(b) == zone_hex.to_ascii_lowercase()))
+            .map(|(o, z)| (o, z.clone()))
+    }
+
+    /// Queue-Objekt der Zone finden (Feldname unbekannt: erst „Queue“, sonst jedes Feld, das auf eine Queue zeigt)
+    fn zone_queue(&self, zone: &Obj) -> Option<u64> {
+        if let Some(q) = val_ref(zone.field("Queue")) {
+            return Some(q);
+        }
+        zone.fields.values().find_map(|v| {
+            let r = val_ref(Some(v))?;
+            self.graph.objects.get(&r).filter(|o| o.type_name.ends_with(".Queue") || o.type_name == "Queue").map(|_| r)
+        })
+    }
+
+    /// Titel des laufenden Eintrags der Wiedergabeliste (z. B. eines Albums) in Reihenfolge lesen (nur lesend).
+    /// Roon führt die Wiedergabeliste als Folge von Einträgen; der laufende hängt an Zone.NowPlaying.
+    fn queue_tracks(&mut self, zone_hex: &str, log: &impl Fn(&str), verbose: bool) -> Result<(u64, Vec<QTrack>), String> {
+        if !self.pump_until(Duration::from_secs(8), |s| s.zone_obj(zone_hex).is_some_and(|(_, z)| z.populated))? {
+            return Err("Zone nicht gefunden".into());
+        }
+        let (_, zone) = self.zone_obj(zone_hex).expect("geprüft");
+        let queue = self.zone_queue(&zone).ok_or("Wiedergabeliste der Zone nicht gefunden")?;
+        if verbose {
+            if let Some(q) = self.graph.objects.get(&queue) {
+                log(&format!("EXPERIMENTELL Queue: {}", describe(q)));
+            }
+        }
+        let item = val_ref(zone.field("NowPlaying")).ok_or("kein laufender Eintrag")?;
+        let out = self.item_tracks(item, log, verbose)?;
+        if verbose {
+            let cur = out.iter().position(|q| q.current);
+            log(&format!("EXPERIMENTELL laufender Eintrag: {} Titel, laufender an Position {cur:?}", out.len()));
+        }
+        Ok((queue, out))
+    }
+}
+
+impl Session {
+    /// Titel eines Eintrags der Wiedergabeliste; Position = (TransportItemId, Index im Eintrag)
+    fn item_tracks(&mut self, item: u64, log: &impl Fn(&str), verbose: bool) -> Result<Vec<QTrack>, String> {
+        self.pump_until(Duration::from_secs(4), |s| s.graph.objects.get(&item).is_some_and(|o| o.populated))?;
+        let io = self.graph.objects.get(&item).cloned().ok_or("Eintrag fehlt")?;
+        if verbose {
+            log(&format!("EXPERIMENTELL Eintrag ({}): {}", io.type_name, describe(&io)));
+        }
+        let item_id = val_int(io.field("TransportItemId")).unwrap_or(0).max(0) as usize;
+        let list = val_ref(io.field("Tracks")).ok_or("Eintrag ohne Titelliste")?;
+        self.pump_until(Duration::from_secs(4), |s| s.graph.objects.get(&list).is_some_and(|o| o.populated))?;
+        let tts: Vec<u64> = self.list_items(list).iter().filter_map(|v| val_ref(Some(v))).collect();
+        self.pump_until(Duration::from_secs(5), |s| {
+            tts.iter().all(|t| {
+                let tt = s.graph.objects.get(t);
+                let tr = tt.and_then(|x| val_ref(x.field("Track"))).and_then(|r| s.graph.objects.get(&r));
+                tt.is_some_and(|x| x.populated) && tr.is_some_and(|x| x.populated)
+            })
+        })?;
+        let mut out = Vec::new();
+        for (ti, tt) in tts.iter().enumerate() {
+            let Some(to) = self.graph.objects.get(tt) else { continue };
+            if verbose && ti < 2 {
+                log(&format!("EXPERIMENTELL   Titel {ti} ({}): {}", to.type_name, describe(to)));
+            }
+            if let Some(q) = qtrack(item_id, ti, *tt, to) {
+                out.push(q);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Titel mehrerer Einträge auf einmal laden, mit gemeinsamer Zeitgrenze.
+    /// Einträge, die bis dahin nicht vollständig da sind, fehlen im Ergebnis.
+    fn items_tracks(&mut self, items: &[u64], budget: Duration) -> Result<Vec<(usize, Vec<QTrack>)>, String> {
+        let end = Instant::now() + budget;
+        let left = || end.saturating_duration_since(Instant::now());
+        self.pump_until(left(), |s| items.iter().all(|o| s.graph.objects.get(o).is_some_and(|x| x.populated)))?;
+        let lists: Vec<u64> = items
+            .iter()
+            .filter_map(|o| self.graph.objects.get(o).filter(|x| x.populated).and_then(|x| val_ref(x.field("Tracks"))))
+            .collect();
+        self.pump_until(left(), |s| lists.iter().all(|l| s.graph.objects.get(l).is_some_and(|x| x.populated)))?;
+        let tts: Vec<u64> = lists.iter().flat_map(|l| self.list_items(*l)).filter_map(|v| val_ref(Some(&v))).collect();
+        self.pump_until(left(), |s| {
+            tts.iter().all(|t| {
+                let tt = s.graph.objects.get(t);
+                let tr = tt.and_then(|x| val_ref(x.field("Track"))).and_then(|r| s.graph.objects.get(&r));
+                tt.is_some_and(|x| x.populated) && tr.is_some_and(|x| x.populated)
+            })
+        })?;
+        let mut out = Vec::new();
+        for o in items {
+            let Some(io) = self.graph.objects.get(o).filter(|x| x.populated) else { continue };
+            let item_id = val_int(io.field("TransportItemId")).unwrap_or(0).max(0) as usize;
+            let Some(list) = val_ref(io.field("Tracks")).filter(|l| self.graph.objects.get(l).is_some_and(|x| x.populated)) else { continue };
+            let mut ts = Vec::new();
+            let mut complete = true;
+            for (ti, v) in self.list_items(list).iter().enumerate() {
+                let Some(tt) = val_ref(Some(v)) else { continue };
+                let ok = self.graph.objects.get(&tt).filter(|x| x.populated).and_then(|to| {
+                    let q = qtrack(item_id, ti, tt, to)?;
+                    self.graph.objects.get(&q.track).filter(|x| x.populated).map(|_| q)
+                });
+                match ok {
+                    Some(q) => ts.push(q),
+                    None => complete = false,
+                }
+            }
+            if complete {
+                out.push((item_id, ts));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Einträge der Wiedergabeliste als Objekte holen (Queue::GetItems, nur lesend).
+    /// Liefert (Objekt, TransportItemId) aller Einträge, die der Core danach geschickt hat –
+    /// ohne die laufenden Einträge anderer Zonen.
+    fn other_items(&mut self, queue: u64, zone_hex: &str, log: &impl Fn(&str), verbose: bool) -> Vec<(u64, usize)> {
+        let count = |s: &Session| s.graph.find_type("TransportItem").len();
+        let before = count(self);
+        let want = self.graph.objects.get(&queue).and_then(|q| val_int(q.field("Count"))).unwrap_or(0).max(0) as usize;
+        match self.call(queue, SIG_QUEUE_GET_ITEMS, &[]) {
+            Ok(res) if res.ok() => {
+                // Der Core schickt die Einträge nach der Antwort; warten, bis (fast) alle da sind
+                let _ = self.pump_until(Duration::from_secs(3), |s| count(s) >= want);
+            }
+            Ok(res) => log(&format!("EXPERIMENTELL Queue::GetItems: {}", res.status)),
+            Err(e) => log(&format!("EXPERIMENTELL Queue::GetItems: {e}")),
+        }
+        let foreign: Vec<u64> = self
+            .graph
+            .find_type("Zone")
+            .into_iter()
+            .filter(|(_, z)| !matches!(z.field("ZoneId"), Some(Val::Bytes(b)) if hex(b) == zone_hex.to_ascii_lowercase()))
+            .filter_map(|(_, z)| val_ref(z.field("NowPlaying")))
+            .collect();
+        let items: Vec<(u64, usize)> = self
+            .graph
+            .find_type("TransportItem")
+            .iter()
+            .filter(|(o, _)| !foreign.contains(o))
+            .filter_map(|(o, x)| val_int(x.field("TransportItemId")).map(|id| (*o, id.max(0) as usize)))
+            .collect();
+        if verbose {
+            log(&format!(
+                "EXPERIMENTELL Einträge: vorher {before}, jetzt {} (Wiedergabeliste: {want}, andere Zonen: {})",
+                items.len(),
+                foreign.len()
+            ));
+        }
+        items
+    }
+}
+
+/// EXPERIMENTELL: Titel des laufenden Eintrags (z. B. Album) – gespielte und kommende
+#[derive(Clone, Debug, Default)]
+pub struct ZoneQueue {
+    /// vor dem laufenden Titel, neueste zuerst
+    pub played: Vec<HistoryItem>,
+    /// laufender Titel
+    pub current: Option<HistoryItem>,
+    /// nach dem laufenden Titel, in Reihenfolge
+    pub upcoming: Vec<HistoryItem>,
+    /// Titel weiterer Einträge (TransportItemId → Titel), soweit der Core sie geliefert hat
+    pub items: Vec<(usize, Vec<HistoryItem>)>,
+}
+
+fn qitem(s: &Session, q: &QTrack) -> Option<HistoryItem> {
+    let t = s.graph.objects.get(&q.track)?;
+    let album = val_ref(t.field("Album")).and_then(|a| s.graph.objects.get(&a));
+    let artist = t.str_field("PerformedBy").or_else(|| album.and_then(|a| a.str_field("PerformedBy"))).unwrap_or("").to_string();
+    Some(HistoryItem {
+        id: format!("q:{}:{}", q.pos.0, q.pos.1),
+        played_at: q.last_played.unwrap_or(0),
+        title: t.str_field("Title").unwrap_or("?").to_string(),
+        artist,
+        album: album.and_then(|a| a.str_field("Title")).unwrap_or("").to_string(),
+        length: val_int(t.field("LengthSeconds")).map(|l| l as f64),
+        library_id: library_id_of(t),
+        source: content_source(t),
+        rating: None,
+        queue_pos: Some(q.pos),
+    })
+}
+
+/// EXPERIMENTELL: Titel der Wiedergabeliste der Zone. Gespielt = Titel der Wiedergabeliste, die schon
+/// gespielt wurden (neueste zuerst, höchstens `limit`) – also nur solche, zu denen man zurückspringen kann.
+/// Dazu laufender und kommende Titel des laufenden Eintrags und die Titel der nächsten Einträge. Nur lesend.
+pub fn read_queue_played(host: &str, core_id: &str, zone_hex: &str, _zone_name: &str, limit: usize, log: impl Fn(&str) + Send + Clone + 'static) -> Result<ZoneQueue, String> {
+    let mut s = Session::connect(host, core_id, Box::new(log.clone()))?;
+    s.get_root()?;
+    s.pump_until(Duration::from_secs(12), |s| !s.graph.find_type("Library").is_empty())?;
+    let library = s.graph.find_type("Library").first().map(|x| x.0).ok_or("keine Library")?;
+    let (queue, tracks) = s.queue_tracks(zone_hex, &log, true)?;
+    let Some(cur) = tracks.iter().position(|q| q.current) else {
+        return Err("laufender Titel nicht im laufenden Eintrag gefunden".into());
+    };
+    let cur_id = tracks[cur].pos.0;
+
+    // Einträge vor dem laufenden (gespielte Titel) und danach (zum Aufklappen)
+    let all = s.other_items(queue, zone_hex, &log, true);
+    let mut before: Vec<(u64, usize)> = all.iter().copied().filter(|(_, id)| *id < cur_id).collect();
+    before.sort_by_key(|(_, id)| std::cmp::Reverse(*id));
+    before.truncate(PLAYED_ITEMS);
+    let mut after: Vec<(u64, usize)> = all.iter().copied().filter(|(_, id)| *id > cur_id).collect();
+    after.sort_by_key(|(_, id)| *id);
+    after.truncate(MAX_OTHER_ITEMS);
+    let oids: Vec<u64> = before.iter().chain(after.iter()).map(|x| x.0).collect();
+    let loaded = s.items_tracks(&oids, ITEMS_BUDGET)?;
+    log(&format!("EXPERIMENTELL: {} von {} Einträgen geladen", loaded.len(), oids.len()));
+
+    // Gespielt: alle schon gespielten Titel (laufender Eintrag vor dem laufenden Titel + frühere Einträge)
+    let mut played_q: Vec<&QTrack> = tracks[..cur].iter().collect();
+    for (id, ts) in &loaded {
+        if *id < cur_id {
+            played_q.extend(ts.iter());
+        }
+    }
+    played_q.retain(|q| q.last_played.is_some() && q.seconds_played >= MIN_SECONDS_PLAYED);
+    played_q.sort_by_key(|q| std::cmp::Reverse(q.last_played));
+    let mut played: Vec<HistoryItem> = Vec::new();
+    for q in played_q {
+        let Some(it) = qitem(&s, q) else { continue };
+        let dup = played.iter().any(|p| match (p.library_id, it.library_id) {
+            (Some(a), Some(b)) => a == b,
+            _ => {
+                let len_ok = match (p.length, it.length) {
+                    (Some(x), Some(y)) => (x - y).abs() <= 1.5,
+                    _ => true,
+                };
+                len_ok && p.title.trim().eq_ignore_ascii_case(it.title.trim())
+            }
+        });
+        if !dup {
+            played.push(it);
+        }
+        if played.len() >= limit {
+            break;
+        }
+    }
+    let mut zq = ZoneQueue {
+        played,
+        current: qitem(&s, &tracks[cur]),
+        upcoming: tracks[cur + 1..].iter().filter_map(|q| qitem(&s, q)).collect(),
+        items: loaded
+            .iter()
+            .filter(|(id, _)| *id > cur_id)
+            .map(|(id, ts)| (*id, ts.iter().filter_map(|q| qitem(&s, q)).collect()))
+            .collect(),
+    };
+    // Bewertungen für gespielte Titel und alle Titel des laufenden Eintrags
+    for it in zq.played.iter_mut().chain(zq.current.iter_mut()).chain(zq.upcoming.iter_mut()) {
+        let Some(lib_id) = it.library_id else {
+            it.rating = Some(RatingState::NotInLibrary(it.source));
+            continue;
+        };
+        match s.library_track(library, lib_id).and_then(|t| s.track_tags(t)) {
+            Ok(tags) => it.rating = Some(RatingState::Rated(rating_of(&tags))),
+            Err(e) => log(&format!("intern: Wiedergabeliste, Bewertung „{}“: {e}", it.title)),
+        }
+    }
+    // Bewertungen auch für die aufgeklappten Einträge (Zahl begrenzt, damit das Öffnen schnell bleibt)
+    let mut budget = MAX_RATED_ITEM_TRACKS;
+    for it in zq.items.iter_mut().flat_map(|(_, ts)| ts.iter_mut()) {
+        let Some(lib_id) = it.library_id else {
+            it.rating = Some(RatingState::NotInLibrary(it.source));
+            continue;
+        };
+        if budget == 0 {
+            break;
+        }
+        budget -= 1;
+        match s.library_track(library, lib_id).and_then(|t| s.track_tags(t)) {
+            Ok(tags) => it.rating = Some(RatingState::Rated(rating_of(&tags))),
+            Err(e) => log(&format!("intern: Wiedergabeliste, Bewertung „{}“: {e}", it.title)),
+        }
+    }
+    log(&format!(
+        "EXPERIMENTELL: {} gespielte Titel, {} kommende im laufenden Eintrag, {} weitere Einträge aufgeklappt",
+        zq.played.len(),
+        zq.upcoming.len(),
+        zq.items.len()
+    ));
+    Ok(zq)
+}
+
+/// EXPERIMENTELL: direkt zu einem Titel der Wiedergabeliste springen (Queue::PlayFromHere).
+/// Prüft vorher Titel und Länge an dieser Position. Ok(true) = danach läuft der Titel.
+pub fn jump_queue(host: &str, core_id: &str, zone_hex: &str, pos: (usize, usize), expect: &Expect, log: impl Fn(&str) + Send + Clone + 'static) -> Result<bool, String> {
+    let mut s = Session::connect(host, core_id, Box::new(log.clone()))?;
+    s.get_root()?;
+    let (queue, mut tracks) = s.queue_tracks(zone_hex, &log, false)?;
+    if !tracks.iter().any(|q| q.pos == pos) {
+        // anderer Eintrag der Wiedergabeliste
+        if let Some((oid, _)) = s.other_items(queue, zone_hex, &log, false).into_iter().find(|(_, id)| *id == pos.0) {
+            tracks = s.items_tracks(&[oid], ITEMS_BUDGET)?.into_iter().next().map(|x| x.1).unwrap_or_default();
+        }
+    }
+    let Some(q) = tracks.iter().find(|q| q.pos == pos) else {
+        return Err("Position nicht mehr in der Wiedergabeliste".into());
+    };
+    let t = s.graph.objects.get(&q.track).cloned().ok_or("Titelobjekt fehlt")?;
+    if !same_track(&t, expect) {
+        log(&format!("EXPERIMENTELL Sprung: an {pos:?} steht {:?} statt {:?} – nichts getan", t.str_field("Title"), expect.title));
+        return Err("Wiedergabeliste hat sich geändert".into());
+    }
+    let mut args = Vec::new();
+    write_flex_long(&mut args, q.transport);
+    log(&format!("EXPERIMENTELL Queue::PlayFromHere(TransportTrack #{}) für „{}“", q.transport, expect.title));
+    s.call_noreply(queue, SIG_QUEUE_PLAY_FROM_HERE_TRACK, &args)?;
+    // Prüfen, ob der Titel jetzt läuft
+    let ok = s.pump_until(Duration::from_secs(4), |s| {
+        s.now_track(zone_hex).is_some_and(|n| s.graph.objects.get(&n.oid).is_some_and(|o| same_track(o, expect)))
+    })?;
+    log(&format!("EXPERIMENTELL Sprung: {}", if ok { "läuft" } else { "Titel läuft danach nicht" }));
+    Ok(ok)
+}
+
 // ---------------------------------------------------------------- Wiedergabeverlauf
 
 const SIG_VIRTUAL_HISTORY: &str = "Sooloos.Broker.Api.Library::VirtualHistoryQuery(System.Sooid, Sooloos.Broker.Api.HistoryQueryCriteria, Sooloos.Broker.Api.VirtualQueryParameters, Base.ResultCallback<Sooloos.Broker.Api.VirtualHistoryPlayQuery>)";
@@ -1491,6 +1857,8 @@ const VIRTUAL_QUERY_PARAMS: (&str, &[(&str, u32)]) = ("Sooloos.Broker.Api.Virtua
     ("object Sooloos.Broker.Api.VirtualQueryParameters::CopySelectionState", 23),
 ]);
 const HISTORY_PAGE: u32 = 50;
+/// Abspielvorgänge unter dieser Dauer (Sekunden) gelten als übersprungen
+const MIN_SECONDS_PLAYED: i64 = 5;
 
 /// Ein gespielter Titel aus Roons Verlauf
 #[derive(Clone, Debug)]
@@ -1505,8 +1873,13 @@ pub struct HistoryItem {
     pub length: Option<f64>,
     /// Bibliotheks-ID des Titels (None = nicht in der Bibliothek)
     pub library_id: Option<i64>,
+    /// Streaminganbieter (nur bei Titeln außerhalb der Bibliothek von Bedeutung)
+    pub source: Option<&'static str>,
     /// Bewertung; None = konnte nicht gelesen werden
     pub rating: Option<RatingState>,
+    /// EXPERIMENTELL: Position in Roons Wiedergabeliste der Zone (Eintrag, Titel) – nur bei
+    /// Titeln, die noch in der Wiedergabeliste stehen; erlaubt den direkten Sprung dorthin
+    pub queue_pos: Option<(usize, usize)>,
 }
 
 impl Session {
@@ -1564,6 +1937,30 @@ fn dotnet_to_unix_ms(raw: i64) -> i64 {
     (ticks - 621_355_968_000_000_000) / 10_000
 }
 
+/// Streaminganbieter eines Titels. Roon liefert ihn im Feld „ContentSource“
+/// (Aufzählung MediaSource, Bitwerte); notfalls verrät ihn „DebugType“.
+pub fn content_source(t: &Obj) -> Option<&'static str> {
+    const NAMES: [(i64, &str); 7] = [
+        (128, "TIDAL"),
+        (256, "Qobuz"),
+        (2048, "KKBOX"),
+        (4096, "nugs.net"),
+        (32, "iHeartRadio"),
+        (1024, "Hiro"),
+        (512, "Streaming"),
+    ];
+    if let Some(v) = val_int(t.field("ContentSource")).or_else(|| val_int(t.field("Source"))) {
+        if let Some((_, n)) = NAMES.iter().find(|(bit, _)| v & bit != 0) {
+            return Some(n);
+        }
+    }
+    let d = t.str_field("DebugType").unwrap_or("").to_lowercase();
+    [("tidal", "TIDAL"), ("qobuz", "Qobuz"), ("kkbox", "KKBOX"), ("nugs", "nugs.net")]
+        .iter()
+        .find(|(k, _)| d.contains(k))
+        .map(|(_, n)| *n)
+}
+
 fn library_id_of(t: &Obj) -> Option<i64> {
     if let Some(id) = val_int(t.field("LibraryTrackId")) {
         return Some(id);
@@ -1576,6 +1973,12 @@ fn library_id_of(t: &Obj) -> Option<i64> {
 /// Die letzten `limit` gespielten Titel aus Roons Verlauf (neueste zuerst), mit Bewertung.
 /// Nur lesend. Ablauf nach roon-api-reverse-engineering (examples/play-history.ts).
 pub fn read_history(host: &str, core_id: &str, limit: usize, log: impl Fn(&str) + Send + Clone + 'static) -> Result<Vec<HistoryItem>, String> {
+    read_history_for(host, core_id, limit, None, log)
+}
+
+/// Wie `read_history`, optional nur Abspielvorgänge einer Zone (Zonen-ID, Zonenname) – sofern Roon
+/// das am Abspielvorgang erkennen lässt (EXPERIMENTELL; sonst ungefiltert).
+pub fn read_history_for(host: &str, core_id: &str, limit: usize, zone: Option<(&str, &str)>, log: impl Fn(&str) + Send + Clone + 'static) -> Result<Vec<HistoryItem>, String> {
     let mut s = Session::connect(host, core_id, Box::new(log.clone()))?;
     s.get_root()?;
     s.pump_until(Duration::from_secs(12), |s| {
@@ -1609,14 +2012,14 @@ pub fn read_history(host: &str, core_id: &str, limit: usize, log: impl Fn(&str) 
         Some(Val::Ref(o)) => o,
         _ => Reader::new(&res.payload).flex_long().map_err(|_| "VirtualHistoryQuery: keine Objekt-ID")?,
     };
-    let result = read_history_pages(&mut s, query, limit, &log);
+    let result = read_history_pages(&mut s, query, limit, zone, &log);
     let _ = s.call_noreply(query, SIG_HISTORY_DISPOSE, &[]);
     let mut items = result?;
 
     // Bewertungen über das Bibliotheksobjekt lesen (wie beim laufenden Titel)
     for it in items.iter_mut() {
         let Some(lib_id) = it.library_id else {
-            it.rating = Some(RatingState::NotInLibrary);
+            it.rating = Some(RatingState::NotInLibrary(it.source));
             continue;
         };
         match s.library_track(library, lib_id).and_then(|t| s.track_tags(t)) {
@@ -1628,7 +2031,7 @@ pub fn read_history(host: &str, core_id: &str, limit: usize, log: impl Fn(&str) 
     Ok(items)
 }
 
-fn read_history_pages(s: &mut Session, query: u64, limit: usize, log: &impl Fn(&str)) -> Result<Vec<HistoryItem>, String> {
+fn read_history_pages(s: &mut Session, query: u64, limit: usize, zone: Option<(&str, &str)>, log: &impl Fn(&str)) -> Result<Vec<HistoryItem>, String> {
     s.pump_until(Duration::from_secs(6), |s| {
         s.graph.objects.get(&query).is_some_and(|q| matches!(q.field("Count"), Some(Val::Int(_))))
     })?;
@@ -1669,9 +2072,38 @@ fn read_history_pages(s: &mut Session, query: u64, limit: usize, log: &impl Fn(&
     let mut seen = std::collections::HashSet::new();
     let mut items = Vec::new();
     let mut first_logged = false;
+    // EXPERIMENTELL: Zone des Abspielvorgangs (Verweis auf ein Zone-Objekt oder Zonenname)
+    let zone_oid = zone.and_then(|(hex, _)| s.zone_obj(hex)).map(|(o, _)| o);
+    let zone_name = zone.map(|(_, n)| n.trim().to_lowercase());
+    let (mut kept, mut dropped, mut unknown) = (0, 0, 0);
     for (_, p) in s.graph.find_type("HistoryPlay") {
+        if zone.is_some() {
+            if !first_logged {
+                log(&format!("EXPERIMENTELL Verlauf, Abspielvorgang: {}", describe(p)));
+            }
+            let by_ref = p.fields.values().find_map(|v| {
+                let r = val_ref(Some(v))?;
+                s.graph.objects.get(&r).filter(|o| o.type_name.ends_with(".Zone")).map(|_| Some(r) == zone_oid)
+            });
+            let by_name = p.fields.iter().find_map(|(k, v)| match v {
+                Val::Str(n) if k.to_lowercase().contains("zone") => zone_name.as_ref().map(|z| n.trim().to_lowercase() == *z),
+                _ => None,
+            });
+            match by_ref.or(by_name) {
+                Some(true) => kept += 1,
+                Some(false) => {
+                    dropped += 1;
+                    continue;
+                }
+                None => unknown += 1,
+            }
+        }
         let Some(id) = history_identity(p.field("HistoryPlayId")) else { continue };
         let Some(time) = val_int(p.field("Time")) else { continue };
+        // Nur kurz angespielte Titel (übersprungen, beim Zurückspringen durchlaufen) weglassen
+        if val_int(p.field("SecondsPlayed")).is_some_and(|sec| sec < MIN_SECONDS_PLAYED) {
+            continue;
+        }
         let Some(t) = val_ref(p.field("Track")).and_then(|t| s.graph.objects.get(&t)) else { continue };
         let Some(title) = t.str_field("Title") else { continue };
         if !first_logged {
@@ -1690,10 +2122,24 @@ fn read_history_pages(s: &mut Session, query: u64, limit: usize, log: &impl Fn(&
             album: album.and_then(|a| a.str_field("Title")).unwrap_or("").to_string(),
             length: val_int(t.field("LengthSeconds")).map(|l| l as f64),
             library_id: library_id_of(t),
+            source: content_source(t),
             rating: None,
+            queue_pos: None,
         });
     }
+    if zone.is_some() {
+        log(&format!("EXPERIMENTELL Verlauf nach Zone: {kept} passend, {dropped} andere Zone, {unknown} ohne Zonenangabe"));
+    }
     items.sort_by(|a, b| b.played_at.cmp(&a.played_at));
+    // Jeden Titel nur einmal (der letzte Abspielvorgang zählt)
+    let mut seen_tracks = std::collections::HashSet::new();
+    items.retain(|it| {
+        let key = match it.library_id {
+            Some(id) => format!("l:{id}"),
+            None => format!("t:{}:{:?}", it.title.trim().to_lowercase(), it.length.map(|l| l.round() as i64)),
+        };
+        seen_tracks.insert(key)
+    });
     items.truncate(limit);
     Ok(items)
 }

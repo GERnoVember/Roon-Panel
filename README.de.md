@@ -53,7 +53,7 @@ die Prüfsummen.
 | Lautstärke | Regler ziehen oder klicken, Lautsprecher schaltet stumm, Mausrad über dem Panel ändert die Lautstärke. Geräte ohne festen Wert zeigen −/+. Gruppierte Zonen werden anteilig mitgeregelt. |
 | Sterne unter dem Cover | Bewertung des Titels, siehe [Sterne-Bewertung](#sterne-bewertung) |
 | Linker Rand | **Pinnnadel** (oben): senkrecht = dauerhaft anzeigen, schräg = automatisch ausblenden. **Monitor** (unten): Bildschirm wählen |
-| Rechter Rand | **Wiedergabeliste** (oben): die letzten 20 gespielten Titel mit ihren Sternen (nachträglich bewertbar), darunter die nächsten Titel – Klick spielt ab dort. **Ausgabegerät** (unten): Zone wählen, deren Infos das Panel zeigt |
+| Rechter Rand | **Wiedergabeliste** (oben): die letzten 20 gespielten Titel, die noch in der Wiedergabeliste der Zone stehen, mit ihren Sternen (nachträglich bewertbar), darunter die nächsten Titel – weitere Alben Titel für Titel aufgeklappt; Klick springt direkt zum Titel. **Ausgabegerät** (unten): Zone wählen, deren Infos das Panel zeigt |
 
 Die Buttons links und rechts erscheinen erst, wenn die Maus an den jeweiligen Rand kommt. Die Karte
 wächst dann auf dieser Seite, am Bildschirmrand rückt sie dafür etwas nach innen. Eine hauchdünne
@@ -72,15 +72,17 @@ Protokoll**, das auch die Roon-App selbst verwendet (TCP-Port 9332 am Core):
 - Ein Klick auf die linke Hälfte eines Sterns setzt einen halben, auf die rechte Hälfte einen ganzen
   Stern. Andere „Rating:“-Tags des Titels werden entfernt; ein Klick auf die aktuelle Bewertung
   entfernt sie. Fehlende Tags werden beim ersten Gebrauch angelegt.
-- Die Wiedergabeliste zeigt zusätzlich die **letzten 20 gespielten Titel** aus Roons Verlauf (auch aus
-  anderen Zonen oder von vor dem Start des Panels) mit ihren Sternen. So lassen sich Titel
-  nachträglich bewerten. Vor einer Änderung prüft das Panel Titel und Länge in der Bibliothek.
-- Ein Klick auf einen gespielten Titel springt dorthin zurück: Das Panel pausiert, drückt Schritt für
-  Schritt „Zurück“, bis dieser Titel läuft (Prüfung nach jedem Schritt, höchstens 20 Schritte), und
-  spielt weiter. Das klappt nur, solange der Titel noch in der aktuellen Wiedergabeliste der Zone ist;
-  sonst erscheint ein kurzer Hinweis.
-- **Das Panel fügt niemals etwas zur Bibliothek hinzu.** Titel außerhalb der Bibliothek zeigen
-  „nicht in Bibliothek“ statt Sternen, und es wird nichts geändert.
+- Die Wiedergabeliste zeigt zusätzlich die **letzten 20 gespielten Titel**, die noch in der
+  Wiedergabeliste der Zone stehen (neueste zuerst; Titel unter 5 Sekunden und doppelte bleiben
+  draußen), mit ihren Sternen. So lassen sich Titel nachträglich bewerten. Auch alle Titel des
+  laufenden und der nächsten Einträge (Alben Titel für Titel aufgeklappt, wie „Zeige Sätze“ in Roon)
+  haben Sterne. Vor einer Änderung prüft das Panel Titel und Länge in der Bibliothek.
+- Ein Klick auf einen Titel der Liste springt direkt dorthin. Vorher prüft das Panel, ob an dieser
+  Stelle noch derselbe Titel steht; klappt der Sprung nicht, erscheint ein kurzer Hinweis, und an der
+  Wiedergabe ändert sich nichts.
+- **Das Panel fügt niemals etwas zur Bibliothek hinzu.** Titel außerhalb der Bibliothek zeigen statt
+  Sternen den Streaminganbieter (z. B. TIDAL oder Qobuz), oder „nicht in Bibliothek“, falls Roon keinen
+  mitliefert, und es wird nichts geändert.
 - Vor jeder Änderung prüft das Panel, ob der Titel, der im Core läuft, der angezeigte ist (Titel und,
   falls bekannt, Länge). Sonst tut es nichts.
 - Jede Aktion öffnet eine kurze Verbindung zum Core und schließt sie sofort wieder. Jeder Schritt

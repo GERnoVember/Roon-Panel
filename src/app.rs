@@ -3,7 +3,7 @@ use roon_nowplaying::roon;
 use roon_nowplaying::config::{Config, Corner, Mode};
 use roon_nowplaying::demo::{self, DEMO_ZONE_ID, Demo};
 use roon_nowplaying::model::{Ctl, Msg, OutputVol, PlayState, QueueEntry, Req, VolKind, ZoneInfo, fmt_time};
-use roon_nowplaying::internal::{Expect, HistoryItem, RatingState};
+use roon_nowplaying::internal::{Expect, HistoryItem, RatingState, ZoneQueue};
 use roon_nowplaying::render::{self, Controls, Fonts, Hit, ListRow, ListView, Mark, RatingView, Renderer, RowRating, SLIDE, View, VolView};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -560,6 +560,7 @@ enum Cmd {
     Autostart,
     Demo,
     OpenFolder,
+    About,
     Quit,
 }
 
@@ -567,6 +568,8 @@ enum Cmd {
 enum PanelCmd {
     Monitor(Option<String>),
     Play(String, u64),
+    /// EXPERIMENTELL: zu einem Titel eines weiteren Eintrags springen
+    QueueJump(String, (usize, usize), String, Option<f64>),
     DemoJump(u64),
     Zone(Option<String>),
 }
@@ -589,6 +592,10 @@ struct App {
     /// Anzahl Verlaufszeilen in der offenen Liste (für die Scrollposition)
     hist_rows_shown: usize,
     jump: Option<Jump>,
+    /// EXPERIMENTELL: laufender Eintrag der Wiedergabeliste (gespielte/kommende Titel)
+    zone_q: Option<ZoneQueue>,
+    /// EXPERIMENTELL: laufender und kommende Titel mit Bewertung (Index in der Liste = history.len() + i)
+    rated_extra: Vec<HistoryItem>,
     /// Bewertung des angezeigten Titels
     rating_view: RatingView,
     rating_read: Option<Instant>,
@@ -972,7 +979,7 @@ impl App {
         if target > 0.0 && self.anim.value <= 0.0 {
             self.anim.value = 0.0;
             let stale = self.rating_read.is_none_or(|t| t.elapsed() > Duration::from_secs(20));
-            if stale && !self.rating_busy && matches!(self.rating_view, RatingView::Stars(_) | RatingView::NotInLibrary) {
+            if stale && !self.rating_busy && matches!(self.rating_view, RatingView::Stars(_) | RatingView::NotInLibrary(_)) {
                 self.request_rating();
             }
             self.redraw();
@@ -1120,6 +1127,42 @@ impl App {
                 }
             }
             Msg::HistoryRating(lib_id, res) => self.on_history_rating(lib_id, res),
+            Msg::ZoneQueue(zone, res) => {
+                if self.queue_for.as_deref() == Some(zone.as_str()) || self.current.as_deref() == Some(zone.as_str()) {
+                    match res {
+                        Ok(zq) => {
+                            self.history = Some(zq.played.clone());
+                            self.history_err = None;
+                            // laufender + kommende Titel des Eintrags, danach die Titel der aufgeklappten Einträge
+                            self.rated_extra = zq
+                                .current
+                                .iter()
+                                .chain(zq.upcoming.iter())
+                                .chain(zq.items.iter().flat_map(|(_, ts)| ts.iter()))
+                                .cloned()
+                                .collect();
+                            self.zone_q = Some(zq);
+                        }
+                        Err(e) => {
+                            self.history = Some(Vec::new());
+                            self.history_err = Some(e);
+                            self.zone_q = None;
+                            self.rated_extra.clear();
+                        }
+                    }
+                    if self.dr.open && self.dr.kind == DrawerKind::Queue {
+                        self.build_queue_drawer();
+                    }
+                }
+            }
+            Msg::JumpQueue(expect, res) => {
+                // Kein Zurückspringen Schritt für Schritt mehr: das konnte weit an alten Titeln vorbeilaufen
+                match res {
+                    Ok(true) => {}
+                    Ok(false) => self.balloon("Sprung nicht bestätigt", &format!("„{}“ läuft danach nicht – bitte in Roon prüfen.", expect.title)),
+                    Err(e) => self.balloon("Sprung nicht möglich", &format!("„{}“: {e}", expect.title)),
+                }
+            }
             Msg::Cover(key, img) => {
                 self.pending.remove(&key);
                 self.covers.insert(key.clone(), img);
@@ -1513,10 +1556,14 @@ impl App {
             self.on_queue(Ok(q));
             return;
         }
-        // Verlauf bei jedem Öffnen neu lesen (internes Protokoll, nur lesend)
+        // EXPERIMENTELL: gespielte Titel aus der Wiedergabeliste der Zone (nur noch erreichbare)
         self.history = None;
         self.history_err = None;
-        let _ = self.req_tx.send(Req::History(HISTORY_ROWS));
+        self.zone_q = None;
+        if let Some(z) = self.current.clone() {
+            let name = self.current_entry().map(|e| e.z.name.clone()).unwrap_or_default();
+            let _ = self.req_tx.send(Req::QueuePlayed(z, name, HISTORY_ROWS));
+        }
         match self.current.clone() {
             Some(zone) => {
                 self.queue_for = Some(zone.clone());
@@ -1567,6 +1614,8 @@ impl App {
                 // Roon trägt den laufenden Titel schon beim Start in den Verlauf ein – nicht doppelt zeigen
                 let cur = self.current_entry().and_then(|e| e.z.track.clone());
                 let skip_newest = match (items.first(), &cur) {
+                    // EXPERIMENTELL: aus der Wiedergabeliste gelesen – der laufende Titel ist nie dabei
+                    _ if self.zone_q.is_some() => false,
                     (Some(h), Some(t)) => {
                         let len_ok = match (h.length, t.length) {
                             (Some(a), Some(b)) => (a - b).abs() <= 1.5,
@@ -1586,7 +1635,7 @@ impl App {
                     }
                     let busy = it.library_id.is_some_and(|id| self.history_busy.contains(&id));
                     let rating = match it.rating {
-                        Some(RatingState::NotInLibrary) => RowRating::NotInLibrary,
+                        Some(RatingState::NotInLibrary(src)) => RowRating::NotInLibrary(src),
                         Some(RatingState::Rated(r)) => RowRating::Stars(r, busy),
                         None => RowRating::Unknown,
                     };
@@ -1599,13 +1648,87 @@ impl App {
         }
         let hist_rows = rows.len();
 
+        // EXPERIMENTELL: laufender Titel und kommende Titel des laufenden Eintrags (z. B. Album) einzeln,
+        // danach die weiteren Einträge der offiziellen Wiedergabeliste (ohne ihren ersten = laufenden Eintrag)
+        let res = match (&self.zone_q, res) {
+            (Some(zq), Ok(items)) if zq.current.is_some() && !demo => {
+                // Laufender und kommende Titel des Eintrags, mit Sternen
+                let base = self.history.as_ref().map(|h| h.len()).unwrap_or(0);
+                let in_item = zq.current.iter().count() + zq.upcoming.len();
+                let row_of = |u: &HistoryItem, busy: &std::collections::HashSet<i64>| {
+                    let mut text = u.title.clone();
+                    if !u.artist.is_empty() {
+                        text += &format!(" – {}", u.artist);
+                    }
+                    let busy = u.library_id.is_some_and(|id| busy.contains(&id));
+                    let rating = match u.rating {
+                        Some(RatingState::NotInLibrary(src)) => RowRating::NotInLibrary(src),
+                        Some(RatingState::Rated(r)) => RowRating::Stars(r, busy),
+                        None => RowRating::Unknown,
+                    };
+                    (text, rating)
+                };
+                // Startindex der aufgeklappten Einträge in rated_extra
+                let mut starts = Vec::new();
+                let mut pos = in_item;
+                for (id, ts) in &zq.items {
+                    starts.push((*id, pos));
+                    pos += ts.len();
+                }
+                for (j, u) in self.rated_extra.iter().take(in_item).enumerate() {
+                    let mut text = u.title.clone();
+                    if !u.artist.is_empty() {
+                        text += &format!(" – {}", u.artist);
+                    }
+                    let busy = u.library_id.is_some_and(|id| self.history_busy.contains(&id));
+                    let rating = match u.rating {
+                        Some(RatingState::NotInLibrary(src)) => RowRating::NotInLibrary(src),
+                        Some(RatingState::Rated(r)) => RowRating::Stars(r, busy),
+                        None => RowRating::Unknown,
+                    };
+                    rows.push(ListRow { text, detail: String::new(), marked: j == 0, enabled: true, rating: Some(rating), dim: false });
+                    actions.push(None);
+                    hist_index.push(Some(base + j));
+                }
+                let rest: Vec<QueueEntry> = items.into_iter().skip(1).collect();
+                let mut count = in_item.saturating_sub(1);
+                for it in rest {
+                    // EXPERIMENTELL: Eintrag aufgeklappt („Zeige Sätze“), wenn der Core seine Titel geliefert hat –
+                    // jeder Titel mit Sternen; ein Klick daneben springt direkt dorthin
+                    if let Some((_, start)) = starts.iter().find(|(id, _)| *id as u64 == it.id) {
+                        let n = zq.items.iter().find(|(id, _)| *id as u64 == it.id).map(|x| x.1.len()).unwrap_or(0);
+                        for k in *start..*start + n {
+                            let Some(t) = self.rated_extra.get(k) else { continue };
+                            let (text, rating) = row_of(t, &self.history_busy);
+                            rows.push(ListRow { text, detail: String::new(), marked: false, enabled: true, rating: Some(rating), dim: false });
+                            actions.push(t.queue_pos.map(|p| PanelCmd::QueueJump(zone.clone(), p, t.title.clone(), t.length)));
+                            hist_index.push(Some(base + k));
+                        }
+                        count += n;
+                        continue;
+                    }
+                    count += 1;
+                    let mut text = it.title.clone();
+                    if !it.artist.is_empty() {
+                        text += &format!(" – {}", it.artist);
+                    }
+                    rows.push(ListRow { text, detail: it.length.map(fmt_time).unwrap_or_default(), marked: false, enabled: true, rating: None, dim: false });
+                    actions.push(Some(PanelCmd::Play(zone.clone(), it.id)));
+                    hist_index.push(None);
+                }
+                detail = format!("{count} Titel");
+                None
+            }
+            (_, r) => Some(r),
+        };
         match res {
-            Ok(items) if items.is_empty() => {
+            None => {}
+            Some(Ok(items)) if items.is_empty() => {
                 rows.push(info("Die Wiedergabeliste ist leer"));
                 actions.push(None);
                 hist_index.push(None);
             }
-            Ok(items) => {
+            Some(Ok(items)) => {
                 detail = if items.len() == 1 { "1 Titel".into() } else { format!("{} Titel", items.len()) };
                 for (i, it) in items.iter().enumerate() {
                     let mut text = it.title.clone();
@@ -1630,7 +1753,7 @@ impl App {
                     hist_index.push(None);
                 }
             }
-            Err(_) => {
+            Some(Err(_)) => {
                 rows.push(info("Wiedergabeliste nicht verfügbar"));
                 actions.push(None);
                 hist_index.push(None);
@@ -1653,9 +1776,18 @@ impl App {
     }
 
     /// Bewertung eines gespielten Titels setzen (halbe Sterne); Tipp auf den aktuellen Wert entfernt sie
+    /// Eintrag mit Sternen in der Liste: gespielte Titel, danach (EXPERIMENTELL) laufender und kommende
+    fn rated_get(&self, idx: usize) -> Option<&HistoryItem> {
+        let h = self.history.as_deref().unwrap_or(&[]);
+        if idx < h.len() { h.get(idx) } else { self.rated_extra.get(idx - h.len()) }
+    }
+
+    fn rated_all_mut(&mut self) -> impl Iterator<Item = &mut HistoryItem> {
+        self.history.iter_mut().flat_map(|h| h.iter_mut()).chain(self.rated_extra.iter_mut())
+    }
+
     fn rate_history(&mut self, idx: usize, k: u8) {
-        let Some(items) = &self.history else { return };
-        let Some(it) = items.get(idx) else { return };
+        let Some(it) = self.rated_get(idx) else { return };
         let Some(lib_id) = it.library_id else { return }; // nie etwas zur Bibliothek hinzufügen
         let Some(RatingState::Rated(cur)) = it.rating else { return };
         if self.history_busy.contains(&lib_id) {
@@ -1665,10 +1797,8 @@ impl App {
         let expect = Expect { title: it.title.clone(), length: it.length };
         log(&format!("Verlauf: Bewertung „{}“ → {:?}", it.title, new));
         self.history_busy.insert(lib_id);
-        if let Some(items) = self.history.as_mut() {
-            for x in items.iter_mut().filter(|x| x.library_id == Some(lib_id)) {
-                x.rating = Some(RatingState::Rated(new));
-            }
+        for x in self.rated_all_mut().filter(|x| x.library_id == Some(lib_id)) {
+            x.rating = Some(RatingState::Rated(new));
         }
         let _ = self.req_tx.send(Req::SetHistoryRating { library_id: lib_id, expect, stars: new });
         self.build_queue_drawer();
@@ -1812,16 +1942,14 @@ impl App {
     fn sync_history_rating(&mut self, r: Option<u8>) {
         let Some(t) = self.current_entry().and_then(|e| e.z.track.clone()) else { return };
         let mut hit = false;
-        if let Some(items) = self.history.as_mut() {
-            for x in items.iter_mut() {
-                let same_len = match (x.length, t.length) {
-                    (Some(a), Some(b)) => (a - b).abs() <= 1.5,
-                    _ => true,
-                };
-                if matches!(x.rating, Some(RatingState::Rated(_))) && same_len && x.title.trim().eq_ignore_ascii_case(t.title.trim()) {
-                    x.rating = Some(RatingState::Rated(r));
-                    hit = true;
-                }
+        for x in self.rated_all_mut() {
+            let same_len = match (x.length, t.length) {
+                (Some(a), Some(b)) => (a - b).abs() <= 1.5,
+                _ => true,
+            };
+            if matches!(x.rating, Some(RatingState::Rated(_))) && same_len && x.title.trim().eq_ignore_ascii_case(t.title.trim()) {
+                x.rating = Some(RatingState::Rated(r));
+                hit = true;
             }
         }
         if hit && self.dr.open && self.dr.kind == DrawerKind::Queue {
@@ -1832,14 +1960,12 @@ impl App {
     fn on_history_rating(&mut self, lib_id: i64, res: Result<RatingState, String>) {
         self.history_busy.remove(&lib_id);
         let mut title = None;
-        if let Some(items) = self.history.as_mut() {
-            for x in items.iter_mut().filter(|x| x.library_id == Some(lib_id)) {
-                match &res {
-                    Ok(r) => x.rating = Some(*r),
-                    Err(_) => x.rating = None, // Stand unbekannt → „–“
-                }
-                title = Some((x.title.clone(), x.length));
+        for x in self.rated_all_mut().filter(|x| x.library_id == Some(lib_id)) {
+            match &res {
+                Ok(r) => x.rating = Some(*r),
+                Err(_) => x.rating = None, // Stand unbekannt → „–“
             }
+            title = Some((x.title.clone(), x.length));
         }
         if self.dr.open && self.dr.kind == DrawerKind::Queue {
             self.build_queue_drawer();
@@ -1900,7 +2026,7 @@ impl App {
         }
         let was_busy = std::mem::take(&mut self.rating_busy);
         match res {
-            Ok(RatingState::NotInLibrary) => self.rating_view = RatingView::NotInLibrary,
+            Ok(RatingState::NotInLibrary(src)) => self.rating_view = RatingView::NotInLibrary(src),
             Ok(RatingState::Rated(r)) => {
                 self.rating_view = RatingView::Stars(r);
                 if was_busy {
@@ -2321,9 +2447,21 @@ impl App {
             if let Some(k) = self.dr_star_hit(i, lp) {
                 self.dr.star_hover = None;
                 self.rate_history(hidx, k);
-            } else if let Some(it) = self.history.as_ref().and_then(|h| h.get(hidx)).cloned() {
+            } else if let Some(it) = self.rated_get(hidx).cloned() {
+                if self.dr.rows.get(i).is_some_and(|r| r.marked) {
+                    return; // laufender Titel
+                }
                 self.close_drawer();
-                self.start_jump(&it.title, it.length);
+                match (it.queue_pos, self.queue_for.clone()) {
+                    // EXPERIMENTELL: direkter Sprung; klappt er nicht, Schritt für Schritt
+                    (Some(pos), Some(zone)) if self.demo.is_none() => {
+                        log(&format!("EXPERIMENTELL direkter Sprung zu „{}“ {pos:?}", it.title));
+                        let expect = Expect { title: it.title.clone(), length: it.length };
+                        let _ = self.req_tx.send(Req::JumpQueue { zone, pos, expect });
+                    }
+                    _ if self.demo.is_some() => self.start_jump(&it.title, it.length),
+                    _ => self.balloon("Sprung nicht möglich", &format!("„{}“ steht nicht mehr in der Wiedergabeliste.", it.title)),
+                }
             }
             return;
         }
@@ -2359,6 +2497,10 @@ impl App {
             }
             PanelCmd::Play(zone, id) => {
                 let _ = self.req_tx.send(Req::PlayFromHere(zone, id));
+            }
+            PanelCmd::QueueJump(zone, pos, title, length) => {
+                log(&format!("EXPERIMENTELL direkter Sprung zu „{title}“ {pos:?}"));
+                let _ = self.req_tx.send(Req::JumpQueue { zone, pos, expect: Expect { title, length } });
             }
             PanelCmd::DemoJump(id) => {
                 if let Some(d) = self.demo.as_mut() {
@@ -2477,6 +2619,7 @@ impl App {
             add(root, "Mit Windows starten", Some(Cmd::Autostart), autostart_enabled(), false, true);
             add(root, "Demo-Modus (ohne Roon)", Some(Cmd::Demo), self.demo.is_some(), false, true);
             add(root, "Einstellungsordner öffnen", Some(Cmd::OpenFolder), false, false, true);
+            add(root, &format!("Info (Version {})", env!("CARGO_PKG_VERSION")), Some(Cmd::About), false, false, true);
             sep(root);
             add(root, "Beenden", Some(Cmd::Quit), false, false, true);
             (root, cmds)
@@ -2531,6 +2674,10 @@ impl App {
                 unsafe {
                     ShellExecuteW(None, w!("open"), PCWSTR(d.as_ptr()), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
                 }
+                return;
+            }
+            Cmd::About => {
+                show_about();
                 return;
             }
             Cmd::Quit => {
@@ -2730,6 +2877,25 @@ unsafe extern "system" fn ctrl_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
 
 // ---------------------------------------------------------------- Start
 
+const PROJECT_URL: &str = "https://github.com/GERnoVember/Roon-Panel";
+
+/// Info-Fenster mit Versionsnummer; „Ja“ öffnet die Projektseite.
+fn show_about() {
+    let text = format!(
+        "{APP_NAME}\nVersion {}\n\nAnzeige und Bewertung des laufenden Titels in Roon.\nLizenz: MIT\n\n{PROJECT_URL}\n\nProjektseite im Browser öffnen?",
+        env!("CARGO_PKG_VERSION")
+    );
+    let t = wide(&text);
+    let c = wide(&format!("Info – {APP_NAME}"));
+    unsafe {
+        let r = MessageBoxW(None, PCWSTR(t.as_ptr()), PCWSTR(c.as_ptr()), MB_YESNO | MB_ICONINFORMATION | MB_SETFOREGROUND | MB_TOPMOST);
+        if r == IDYES {
+            let u = wide(PROJECT_URL);
+            ShellExecuteW(None, w!("open"), PCWSTR(u.as_ptr()), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
+        }
+    }
+}
+
 fn fatal(text: &str) {
     let t = wide(text);
     let c = wide(APP_NAME);
@@ -2903,6 +3069,8 @@ pub fn run() {
             history_busy: HashSet::new(),
             hist_rows_shown: 0,
             jump: None,
+            zone_q: None,
+            rated_extra: Vec::new(),
             rating_view: RatingView::Hidden,
             rating_read: None,
             rating_busy: false,

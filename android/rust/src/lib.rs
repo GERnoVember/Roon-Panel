@@ -112,7 +112,7 @@ fn queue_json(q: &[QueueEntry]) -> String {
 
 fn rating_int(r: &Option<RatingState>) -> i32 {
     match r {
-        Some(RatingState::NotInLibrary) => -1,
+        Some(RatingState::NotInLibrary(_)) => -1,
         Some(RatingState::Rated(s)) => s.map(|v| v as i32).unwrap_or(0),
         None => -2,
     }
@@ -208,10 +208,12 @@ fn dispatch(m: Msg) {
             )?;
             Ok(())
         }),
+        // Nur in der experimentellen Windows-Fassung benutzt
+        Msg::JumpQueue(..) | Msg::ZoneQueue(..) => {}
         Msg::Rating(key, res) => call(move |env, obj| {
             let k = jstr(env, &key)?;
             let (stars, e) = match &res {
-                Ok(RatingState::NotInLibrary) => (-1, JObject::null()),
+                Ok(RatingState::NotInLibrary(_)) => (-1, JObject::null()),
                 Ok(RatingState::Rated(s)) => (s.map(|v| v as i32).unwrap_or(0), JObject::null()),
                 Err(e) => (-2, jstr(env, e)?),
             };
