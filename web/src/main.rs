@@ -126,6 +126,8 @@ pub async fn serve(cfg: Config, dir: PathBuf, demo: bool, stop: impl std::future
             Extension { id: "local.roon.nowplaying.web".into(), name: "Now Playing Web".into(), cover_px: 640 },
         );
     }
+    // Das Windows-Panel findet den Dienst per UDP-Suche im lokalen Netz
+    tokio::spawn(roon_nowplaying::relay::discovery_responder(cfg.port));
     let addr = SocketAddr::new(cfg.bind, cfg.port);
     let listener = tokio::net::TcpListener::bind(addr).await?;
     log(&format!("Roon Panel Web {} hört auf Port {}", env!("CARGO_PKG_VERSION"), cfg.port));

@@ -143,6 +143,9 @@ To update, just double-click the new EXE. It replaces the old version; settings 
 authorization are kept. To remove: `RoonPanelWeb.exe uninstall`. To try it
 without the service: `RoonPanelWeb.exe run`; without Roon, with demo data: `RoonPanelWeb.exe run --demo`.
 
+The Windows panel can use the service as its source (setting `source`, see below). Roon then needs only the
+one authorization “Now Playing Web”; the panel finds the service by itself via UDP discovery (port 9410).
+
 Limits of the web app: no Home Screen widget, no lock-screen controls, and it needs the service running.
 The page has no login; anyone on the home network can open it. Do not expose it to the internet.
 

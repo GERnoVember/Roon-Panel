@@ -147,6 +147,9 @@ die Freigabe in Roon bleiben erhalten. Entfernen:
 `RoonPanelWeb.exe uninstall`. Zum Ausprobieren ohne Dienst: `RoonPanelWeb.exe run`, ohne Roon mit
 Beispieldaten: `RoonPanelWeb.exe run --demo`.
 
+Das Windows-Panel kann den Dienst als Quelle nutzen (Einstellung `source`, siehe unten). Dann braucht es in
+Roon nur die eine Freigabe „Now Playing Web“; das Panel findet den Dienst per UDP-Suche (Port 9410) selbst.
+
 Grenzen der Web-App: kein Widget auf dem Home-Bildschirm, keine Steuerung auf dem Sperrbildschirm, und
 sie braucht den laufenden Dienst. Die Seite hat keine Anmeldung; jeder im Heimnetz kann sie öffnen.
 Nicht ins Internet freigeben.

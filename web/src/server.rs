@@ -5,6 +5,10 @@
 //! - `GET /events`      Live-Ereignisse (zuerst ein Schnappschuss `hello`)
 //! - `GET /cover?k=…`   Cover als JPEG
 //! - `POST /api`        Befehl, z. B. `{"cmd":"control","zone":"…","action":"next"}`
+//!
+//! Für das Windows-Panel (Modus „über Roon Panel Web“, Format aus `roon_nowplaying::relay`):
+//! - `GET /panel/events` Nachrichten des Kerns als JSON (Ereignis `msg`), zuerst ein Schnappschuss
+//! - `POST /panel/req`   Anfrage an den Kern als JSON
 
 use axum::Router;
 use axum::extract::{Query, State};
@@ -15,6 +19,7 @@ use axum::routing::{get, post};
 use futures_util::stream::{self, Stream, StreamExt};
 use roon_nowplaying::internal::{Expect, HistoryItem, RatingState, ZoneQueue};
 use roon_nowplaying::model::{Ctl, Msg, PlayState, QueueEntry, Req, VolKind, ZoneInfo};
+use roon_nowplaying::relay;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -54,9 +59,20 @@ struct Covers {
     waiting: HashMap<String, Vec<CoverWaiter>>,
 }
 
+/// Letzter Stand für ein neu verbundenes Panel (JSON im Format von `relay::msg_json`)
+#[derive(Default)]
+struct PanelSnap {
+    status: Option<String>,
+    needs_auth: Option<String>,
+    zones: BTreeMap<String, String>,
+}
+
 pub struct Shared {
     req: UnboundedSender<Req>,
     events: broadcast::Sender<Ev>,
+    /// Nachrichten für das Windows-Panel (getrennt von denen der Seite)
+    panel: broadcast::Sender<String>,
+    panel_snap: Mutex<PanelSnap>,
     snap: Mutex<Snapshot>,
     covers: Mutex<Covers>,
 }
@@ -64,7 +80,15 @@ pub struct Shared {
 impl Shared {
     pub fn new(req: UnboundedSender<Req>) -> Arc<Self> {
         let (events, _) = broadcast::channel(256);
-        Arc::new(Self { req, events, snap: Mutex::new(Snapshot::default()), covers: Mutex::new(Covers::default()) })
+        let (panel, _) = broadcast::channel(256);
+        Arc::new(Self {
+            req,
+            events,
+            panel,
+            panel_snap: Mutex::new(PanelSnap::default()),
+            snap: Mutex::new(Snapshot::default()),
+            covers: Mutex::new(Covers::default()),
+        })
     }
 
     fn emit(&self, name: &'static str, data: Value) {
@@ -77,6 +101,27 @@ impl Shared {
 
     /// Nachricht aus der Roon-Anbindung verarbeiten (läuft auf deren Threads)
     pub fn on_msg(&self, m: Msg) {
+        if let Some(j) = relay::msg_json(&m) {
+            if let Ok(mut g) = self.panel_snap.lock() {
+                match &m {
+                    Msg::Status(_) => {
+                        g.status = Some(j.clone());
+                        g.needs_auth = None;
+                    }
+                    Msg::NeedsAuth(_) => g.needs_auth = Some(j.clone()),
+                    Msg::Reset => g.zones.clear(),
+                    Msg::Zone(z) => {
+                        g.needs_auth = None;
+                        g.zones.insert(z.id.clone(), j.clone());
+                    }
+                    Msg::Removed(id) => {
+                        g.zones.remove(id);
+                    }
+                    _ => {}
+                }
+            }
+            let _ = self.panel.send(j);
+        }
         match m {
             Msg::Status(s) => {
                 if let Ok(mut g) = self.snap.lock() {
@@ -404,6 +449,59 @@ async fn events(State(sh): State<Arc<Shared>>) -> Sse<impl Stream<Item = Result<
 }
 
 // ---------------------------------------------------------------------------
+// Windows-Panel
+
+impl Shared {
+    /// Schnappschuss als Nachrichtenfolge: Status, Freigabe-Hinweis, Reset, alle Zonen
+    fn panel_hello(&self) -> Vec<String> {
+        let g = match self.panel_snap.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        let mut out: Vec<String> = g.status.iter().chain(g.needs_auth.iter()).cloned().collect();
+        out.extend(relay::msg_json(&Msg::Reset));
+        out.extend(g.zones.values().cloned());
+        out
+    }
+}
+
+async fn panel_events(State(sh): State<Arc<Shared>>) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+    let rx = sh.panel.subscribe();
+    let hello: Vec<Result<Event, Infallible>> = sh.panel_hello().into_iter().map(|j| Ok(Event::default().event("msg").data(j))).collect();
+    let sh2 = sh.clone();
+    let live = BroadcastStream::new(rx).flat_map(move |r| {
+        let evs: Vec<Result<Event, Infallible>> = match r {
+            Ok(j) => vec![Ok(Event::default().event("msg").data(j))],
+            // Zu langsam gelesen: Stand neu schicken
+            Err(BroadcastStreamRecvError::Lagged(_)) => {
+                sh2.panel_hello().into_iter().map(|j| Ok(Event::default().event("msg").data(j))).collect()
+            }
+        };
+        stream::iter(evs)
+    });
+    Sse::new(stream::iter(hello).chain(live)).keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
+}
+
+async fn panel_req(State(sh): State<Arc<Shared>>, headers: axum::http::HeaderMap, body: String) -> Response {
+    // Das Panel schickt keinen Origin-Kopf. Browser tun es bei fremden Seiten immer: so kann keine
+    // andere Webseite über den Browser Befehle unterschieben.
+    if let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
+        let host = headers.get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or("");
+        let o = origin.split("://").nth(1).unwrap_or("");
+        if host.is_empty() || o != host {
+            return StatusCode::FORBIDDEN.into_response();
+        }
+    }
+    match relay::req_from_json(&body) {
+        Ok(r) => {
+            sh.send(r);
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Cover
 
 #[derive(Deserialize)]
@@ -478,5 +576,7 @@ pub fn router(sh: Arc<Shared>) -> Router {
         .route("/events", get(events))
         .route("/cover", get(cover))
         .route("/api", post(api))
+        .route("/panel/events", get(panel_events))
+        .route("/panel/req", post(panel_req))
         .with_state(sh)
 }
