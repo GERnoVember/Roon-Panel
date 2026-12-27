@@ -13,7 +13,7 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use futures_util::stream::{self, Stream, StreamExt};
-use roon_nowplaying::internal::{Expect, HistoryItem, RatingState};
+use roon_nowplaying::internal::{Expect, HistoryItem, RatingState, ZoneQueue};
 use roon_nowplaying::model::{Ctl, Msg, PlayState, QueueEntry, Req, VolKind, ZoneInfo};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -41,7 +41,7 @@ struct Snapshot {
     status: String,
     needs_auth: Option<String>,
     zones: BTreeMap<String, Value>,
-    /// Bewertung je Titelschlüssel: (Wert, Fehler, Zeitpunkt)
+    /// Bewertung je Titelschlüssel: (Wert, Streaminganbieter, Zeitpunkt)
     ratings: HashMap<String, (i32, Option<String>, Instant)>,
 }
 
@@ -156,9 +156,13 @@ impl Shared {
                     Ok(r) => (rating_int(&Some(*r)), None),
                     Err(e) => (-2, Some(e.clone())),
                 };
+                let source = match &res {
+                    Ok(RatingState::NotInLibrary(src)) => src.map(str::to_string),
+                    _ => None,
+                };
                 if let Ok(mut g) = self.snap.lock() {
                     if err.is_none() {
-                        g.ratings.insert(key.clone(), (stars, None, Instant::now()));
+                        g.ratings.insert(key.clone(), (stars, source.clone(), Instant::now()));
                     } else {
                         g.ratings.remove(&key);
                     }
@@ -168,7 +172,7 @@ impl Shared {
                         g.ratings.retain(|_, v| v.2 > cutoff);
                     }
                 }
-                self.emit("rating", json!({ "key": key, "stars": stars, "error": err }));
+                self.emit("rating", json!({ "key": key, "stars": stars, "source": source, "error": err }));
             }
             Msg::History(res) => {
                 let v = match res {
@@ -176,6 +180,20 @@ impl Shared {
                     Err(e) => json!({ "error": e }),
                 };
                 self.emit("history", v);
+            }
+            Msg::ZoneQueue(zone, res) => {
+                let v = match res {
+                    Ok(zq) => json!({ "zone": zone, "queue": zone_queue_json(&zq) }),
+                    Err(e) => json!({ "zone": zone, "error": e }),
+                };
+                self.emit("zone_queue", v);
+            }
+            Msg::JumpQueue(expect, res) => {
+                let v = match res {
+                    Ok(ok) => json!({ "title": expect.title, "ok": ok }),
+                    Err(e) => json!({ "title": expect.title, "ok": false, "error": e }),
+                };
+                self.emit("jump", v);
             }
             Msg::HistoryRating(lib_id, res) => {
                 let v = match &res {
@@ -193,7 +211,7 @@ impl Shared {
             Err(p) => p.into_inner(),
         };
         let ratings: serde_json::Map<String, Value> =
-            g.ratings.iter().map(|(k, v)| (k.clone(), json!(v.0))).collect();
+            g.ratings.iter().map(|(k, v)| (k.clone(), json!({ "stars": v.0, "source": v.1 }))).collect();
         json!({
             "version": env!("CARGO_PKG_VERSION"),
             "status": g.status,
@@ -251,25 +269,38 @@ fn queue_json(q: &[QueueEntry]) -> Value {
 /// -2 = unbekannt, -1 = nicht in der Bibliothek, 0 = keine Bewertung, 1..10 = halbe Sterne
 fn rating_int(r: &Option<RatingState>) -> i32 {
     match r {
-        Some(RatingState::NotInLibrary) => -1,
+        Some(RatingState::NotInLibrary(_)) => -1,
         Some(RatingState::Rated(s)) => s.map(|v| v as i32).unwrap_or(0),
         None => -2,
     }
 }
 
+fn item_json(h: &HistoryItem) -> Value {
+    let source = match h.rating {
+        Some(RatingState::NotInLibrary(src)) => src.or(h.source),
+        _ => None,
+    };
+    json!({
+        "id": h.id, "played_at": h.played_at, "title": h.title, "artist": h.artist,
+        "album": h.album, "length": h.length, "library_id": h.library_id,
+        "rating": rating_int(&h.rating), "source": source,
+        "queue_pos": h.queue_pos.map(|(a, b)| [a, b]),
+    })
+}
+
 fn history_json(items: &[HistoryItem]) -> Value {
-    Value::Array(
-        items
-            .iter()
-            .map(|h| {
-                json!({
-                    "id": h.id, "played_at": h.played_at, "title": h.title, "artist": h.artist,
-                    "album": h.album, "length": h.length, "library_id": h.library_id,
-                    "rating": rating_int(&h.rating),
-                })
-            })
-            .collect(),
-    )
+    Value::Array(items.iter().map(item_json).collect())
+}
+
+/// Titel aus der Wiedergabeliste der Zone: gespielt (neueste zuerst), laufend, kommend und die
+/// Titel weiterer (aufgeklappter) Einträge
+fn zone_queue_json(zq: &ZoneQueue) -> Value {
+    json!({
+        "played": history_json(&zq.played),
+        "current": zq.current.as_ref().map(item_json),
+        "upcoming": history_json(&zq.upcoming),
+        "items": zq.items.iter().map(|(id, ts)| json!({ "id": id, "tracks": history_json(ts) })).collect::<Vec<_>>(),
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -289,6 +320,10 @@ enum Cmd {
     History { limit: Option<usize> },
     SetHistoryRating { library_id: i64, title: String, length: Option<f64>, stars: u8 },
     Queue { zone: String },
+    /// Titel der Wiedergabeliste der Zone mit Bewertungen (internes Protokoll, nur lesend)
+    QueuePlayed { zone: String, name: Option<String>, limit: Option<usize> },
+    /// Direkt zu einem Titel der Wiedergabeliste springen (prüft vorher Titel und Länge)
+    JumpQueue { zone: String, pos: (usize, usize), title: String, length: Option<f64> },
     PlayFromHere { zone: String, id: u64 },
 }
 
@@ -325,9 +360,9 @@ async fn api(State(sh): State<Arc<Shared>>, axum::Json(cmd): axum::Json<Cmd>) ->
                 .snap
                 .lock()
                 .ok()
-                .and_then(|g| g.ratings.get(&key).filter(|v| v.2.elapsed() < RATING_FRESH).map(|v| v.0));
+                .and_then(|g| g.ratings.get(&key).filter(|v| v.2.elapsed() < RATING_FRESH).map(|v| (v.0, v.1.clone())));
             match cached {
-                Some(s) => sh.emit("rating", json!({ "key": key, "stars": s, "error": null })),
+                Some((s, src)) => sh.emit("rating", json!({ "key": key, "stars": s, "source": src, "error": null })),
                 None => sh.send(Req::ReadRating { zone, key, expect: Expect { title, length: length(l) } }),
             }
         }
@@ -339,6 +374,12 @@ async fn api(State(sh): State<Arc<Shared>>, axum::Json(cmd): axum::Json<Cmd>) ->
             sh.send(Req::SetHistoryRating { library_id, expect: Expect { title, length: length(l) }, stars: stars(s) })
         }
         Cmd::Queue { zone } => sh.send(Req::Queue(zone)),
+        Cmd::QueuePlayed { zone, name, limit } => {
+            sh.send(Req::QueuePlayed(zone, name.unwrap_or_default(), limit.unwrap_or(20).clamp(1, 100)))
+        }
+        Cmd::JumpQueue { zone, pos, title, length: l } => {
+            sh.send(Req::JumpQueue { zone, pos, expect: Expect { title, length: length(l) } })
+        }
         Cmd::PlayFromHere { zone, id } => sh.send(Req::PlayFromHere(zone, id)),
     }
     StatusCode::NO_CONTENT

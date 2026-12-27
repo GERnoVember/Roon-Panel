@@ -129,11 +129,12 @@ Roon Core läuft. Er hält die Verbindung zu Roon und liefert eine Web-App aus, 
 Heimnetz läuft und sich auf dem iPad über **Teilen → „Zum Home-Bildschirm“** (Android: **„Zum
 Startbildschirm hinzufügen“**) als Vollbild-App ablegen lässt. Funktionen wie beim Panel, außer den
 Windows-eigenen: Cover, Titel, Fortschritt, Steuerung, Lautstärke (Tipp auf den Wert schaltet stumm),
-Sterne mit halben Stufen, Wiedergabeliste mit den letzten 20 gespielten Titeln (bewerten, zurückspringen)
-und Zonenwahl. Quer- und Hochformat; auf Wunsch bleibt der Bildschirm an.
+Sterne mit halben Stufen (bei Streaming-Titeln außerhalb der Bibliothek der Anbieter), Wiedergabeliste wie im
+Panel 1.2.0 (gespielte Titel der Zone, direkter Sprung, Alben aufgeklappt) und Zonenwahl. Quer- und Hochformat; auf Wunsch bleibt der Bildschirm an.
 
-1. `RoonPanelWeb.exe` auf den Rechner mit dem Core legen, eine Eingabeaufforderung **als Administrator**
-   öffnen und `RoonPanelWeb.exe install` ausführen (optional `--port 9410`). Das kopiert das Programm
+1. `RoonPanelWeb.exe` auf den Rechner mit dem Core legen und doppelklicken (Windows fragt nach
+   Administratorrechten). Alternativ in einer Eingabeaufforderung als Administrator
+   `RoonPanelWeb.exe install` ausführen (optional `--port 9410`). Das kopiert das Programm
    nach `%ProgramFiles%\RoonPanelWeb`, richtet den Dienst „Roon Panel Web“ (Konto LocalService,
    startet automatisch) ein und erlaubt den Port in der Firewall nur für das lokale Subnetz.
 2. In Roon unter **Einstellungen → Erweiterungen** bei **„Now Playing Web“** auf **Aktivieren** klicken.
@@ -141,7 +142,8 @@ und Zonenwahl. Quer- und Hochformat; auf Wunsch bleibt der Bildschirm an.
 
 Den Core findet der Dienst selbst über Roons Netzwerksuche; eingetragen wird keine Adresse.
 Einstellungen (`config.json`: `port`, `bind`), Kopplung und `log.txt` liegen in
-`%ProgramData%\RoonPanelWeb`. Ein Update: neue EXE wieder mit `install` aufrufen. Entfernen:
+`%ProgramData%\RoonPanelWeb`. Ein Update: die neue EXE einfach wieder doppelklicken. Sie ersetzt die alte Version; Einstellungen und
+die Freigabe in Roon bleiben erhalten. Entfernen:
 `RoonPanelWeb.exe uninstall`. Zum Ausprobieren ohne Dienst: `RoonPanelWeb.exe run`, ohne Roon mit
 Beispieldaten: `RoonPanelWeb.exe run --demo`.
 

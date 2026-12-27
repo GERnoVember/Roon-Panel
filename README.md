@@ -126,11 +126,12 @@ Problems: "Log teilen" in the app shares the log.
 Roon Core. It keeps the connection to Roon and serves a web app that runs in any browser on the home
 network. On an iPad, **Share → “Add to Home Screen”** (Android: **“Add to Home screen”**) turns it into
 a full-screen app. Same features as the panel except the Windows-specific ones: cover, title, progress,
-transport, volume (tap the value to mute), half-star ratings, queue with the last 20 played tracks
-(rate, jump back) and zone selection. Landscape and portrait; optionally keeps the screen on.
+transport, volume (tap the value to mute), half-star ratings (the streaming service for tracks outside the library), queue
+like the panel 1.2.0 (played tracks of the zone, direct jump, albums unfolded) and zone selection. Landscape and portrait; optionally keeps the screen on.
 
-1. Put `RoonPanelWeb.exe` on the Core machine, open a command prompt **as administrator** and run
-   `RoonPanelWeb.exe install` (optionally `--port 9410`). This copies the program to
+1. Put `RoonPanelWeb.exe` on the Core machine and double-click it (Windows asks for administrator
+   rights). Alternatively run `RoonPanelWeb.exe install` in an administrator command prompt
+   (optionally `--port 9410`). This copies the program to
    `%ProgramFiles%\RoonPanelWeb`, sets up the service “Roon Panel Web” (LocalService account, automatic
    start) and opens the port in the firewall for the local subnet only.
 2. In Roon, go to **Settings → Extensions** and click **Enable** next to **“Now Playing Web”**.
@@ -138,7 +139,8 @@ transport, volume (tap the value to mute), half-star ratings, queue with the las
 
 The service finds the Core by itself through Roon's discovery; no address is entered anywhere.
 Settings (`config.json`: `port`, `bind`), pairing and `log.txt` live in `%ProgramData%\RoonPanelWeb`.
-To update, run `install` again with the new EXE. To remove: `RoonPanelWeb.exe uninstall`. To try it
+To update, just double-click the new EXE. It replaces the old version; settings and the Roon
+authorization are kept. To remove: `RoonPanelWeb.exe uninstall`. To try it
 without the service: `RoonPanelWeb.exe run`; without Roon, with demo data: `RoonPanelWeb.exe run --demo`.
 
 Limits of the web app: no Home Screen widget, no lock-screen controls, and it needs the service running.

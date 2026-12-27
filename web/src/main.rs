@@ -6,7 +6,9 @@
 //!   roonpanel-web install [--port N]    als Windows-Dienst einrichten und starten
 //!   roonpanel-web uninstall             Windows-Dienst entfernen
 //!
-//! Ohne Argument startet das Programm als Windows-Dienst bzw. – von Hand gestartet – im Vordergrund.
+//! Ohne Argument läuft das Programm als Windows-Dienst; per Doppelklick gestartet richtet es den Dienst
+//! ein bzw. ersetzt eine vorhandene Installation (mit UAC-Rückfrage). Einstellungen und die Kopplung mit
+//! Roon bleiben dabei erhalten.
 //! Alle Einstellungen werden zur Laufzeit gelesen (config.json im Datenordner) oder automatisch
 //! erkannt (der Core über Roons Netzwerksuche); im Programm selbst steht keine Adresse.
 
@@ -169,7 +171,13 @@ fn main() {
     let code = match args.first().map(String::as_str) {
         Some("run") => run_foreground(&args),
         #[cfg(windows)]
-        Some("install") => service::install(port_arg(&args)),
+        Some("install") => {
+            let code = service::install(port_arg(&args));
+            if args.iter().any(|a| a == "--pause") {
+                service::pause();
+            }
+            code
+        }
         #[cfg(windows)]
         Some("uninstall") => service::uninstall(),
         Some("-h" | "--help" | "help") => {
@@ -179,8 +187,8 @@ fn main() {
         #[cfg(windows)]
         None => match service::dispatch() {
             Ok(()) => 0,
-            // Nicht vom Dienststeuerungs-Manager gestartet: im Vordergrund laufen
-            Err(_) => run_foreground(&args),
+            // Nicht vom Dienststeuerungs-Manager gestartet (z. B. Doppelklick): einrichten bzw. aktualisieren
+            Err(_) => service::install_interactive(),
         },
         #[cfg(not(windows))]
         None => run_foreground(&args),
@@ -194,5 +202,6 @@ fn main() {
 
 const USAGE: &str = "Roon Panel Web\n\n\
   roonpanel-web run [--port N] [--demo]  im Vordergrund starten (--demo: Beispieldaten ohne Roon)\n\
-  roonpanel-web install [--port N]   als Windows-Dienst einrichten (als Administrator)\n\
+  roonpanel-web install [--port N]   als Windows-Dienst einrichten oder aktualisieren (als Administrator)\n\
+  Doppelklick auf die EXE           dasselbe, mit Rückfrage nach Administratorrechten\n\
   roonpanel-web uninstall            Windows-Dienst entfernen (als Administrator)";

@@ -1062,7 +1062,7 @@ dependencies = [
 
 [[package]]
 name = "roon-nowplaying"
-version = "1.1.2"
+version = "1.2.0"
 dependencies = [
  "ab_glyph",
  "image",
@@ -1092,7 +1092,7 @@ dependencies = [
 
 [[package]]
 name = "roonpanel-web"
-version = "1.0.0"
+version = "1.2.0"
 dependencies = [
  "axum",
  "futures-util",
@@ -1103,6 +1103,7 @@ dependencies = [
  "tokio",
  "tokio-stream",
  "windows-service",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

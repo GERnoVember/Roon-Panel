@@ -3,7 +3,6 @@
 'use strict';
 
 const HISTORY_ROWS = 20;
-const JUMP_MAX_STEPS = 20;
 const $ = (id) => document.getElementById(id);
 
 const S = {
@@ -13,13 +12,15 @@ const S = {
   status: 'Verbinde …',
   needsAuth: null,
   ratings: new Map(),   // Titelschlüssel → -2 unbekannt, -1 nicht in Bibliothek, 0..10
+  sources: new Map(),   // Titelschlüssel → Streaminganbieter (bei -1)
+  version: '',
   ratingBusy: new Set(),
   ratingAsked: null,
-  history: null, historyErr: null, historyBusy: new Set(),
+  zq: null,             // Titel der Wiedergabeliste der Zone: { zone, queue } oder { zone, error }
+  historyBusy: new Set(),
   queue: null,          // { zone, items } oder { zone, error }
   sheet: null,          // 'queue' | 'zones'
   lastKey: null,
-  jump: null,
   volDrag: 0,
   connected: false,
   wake: localStorage.getItem('wake') !== 'off',
@@ -43,13 +44,14 @@ function connect() {
     S.needsAuth = d.needs_auth;
     const now = performance.now();
     S.zones = new Map(d.zones.map((z) => { z._seekAt = now; return [z.id, z]; }));
-    for (const [k, v] of Object.entries(d.ratings || {})) S.ratings.set(k, v);
+    S.version = d.version || '';
+    for (const [k, v] of Object.entries(d.ratings || {})) { S.ratings.set(k, v.stars); if (v.source) S.sources.set(k, v.source); }
     render();
   });
   on('status', (d) => { S.status = d.text; if (d.text.startsWith('Verbunden')) S.needsAuth = null; render(); });
   on('needs_auth', (d) => { S.needsAuth = d.core; render(); });
   on('reset', () => { S.zones.clear(); render(); });
-  on('zone', (z) => { z._seekAt = performance.now(); S.needsAuth = null; S.zones.set(z.id, z); render(); jumpStep(); });
+  on('zone', (z) => { z._seekAt = performance.now(); S.needsAuth = null; S.zones.set(z.id, z); render(); });
   on('removed', (d) => { S.zones.delete(d.id); render(); });
   on('seek', (d) => {
     const z = S.zones.get(d.zone);
@@ -58,25 +60,32 @@ function connect() {
   on('rating', (d) => {
     S.ratingBusy.delete(d.key);
     S.ratings.set(d.key, d.stars);
+    if (d.source) S.sources.set(d.key, d.source);
     if (d.error) console.warn('Bewertung:', d.error);
     const z = cur();
     if (z && z.key === d.key) { renderRating(); if (d.stars >= 0) syncHistoryRating(d.stars); }
   });
-  on('history', (d) => {
-    S.history = d.items || []; S.historyErr = d.error || null;
-    if (S.sheet === 'queue') renderQueue(false);
+  on('zone_queue', (d) => {
+    if (S.sheet !== 'queue' || d.zone !== S.shown) return;
+    S.zq = d;
+    renderQueue();
   });
   on('history_rating', (d) => {
     S.historyBusy.delete(d.library_id);
-    if (S.history) for (const h of S.history) if (h.library_id === d.library_id && d.stars !== -2) h.rating = d.stars;
+    for (const h of allRated()) if (h.library_id === d.library_id && d.stars !== -2) h.rating = d.stars;
     if (d.error) toast('Bewertung nicht gespeichert');
-    if (S.sheet === 'queue') renderQueue(false);
+    if (S.sheet === 'queue') renderQueue();
+  });
+  on('jump', (d) => {
+    // Kein schrittweises Zurück: klappt der direkte Sprung nicht, bleibt die Wiedergabe unverändert
+    if (d.error) toast(`Sprung nicht möglich: „${d.title}“ (${d.error})`);
+    else if (!d.ok) toast(`„${d.title}“ läuft danach nicht – bitte in Roon prüfen.`);
   });
   on('queue', (d) => {
     if (S.sheet !== 'queue' || d.zone !== S.shown) return;
     const first = !S.queue;
     S.queue = d;
-    renderQueue(first);
+    renderQueue();
   });
   es.onerror = () => {
     if (es.readyState === EventSource.CLOSED) setTimeout(connect, 3000);
@@ -250,7 +259,10 @@ function renderRating() {
   if (!z || !z.track || !z.key) return;
   const v = S.ratings.get(z.key);
   if (v === -1) {
-    el.innerHTML = '<span class="hint">nicht in der Bibliothek</span>';
+    const h = document.createElement('span');
+    h.className = 'hint';
+    h.textContent = S.sources.get(z.key) || 'nicht in der Bibliothek';
+    el.appendChild(h);
   } else if (v === -2) {
     el.innerHTML = '<span class="hint">Bewertung nicht verfügbar</span>';
   } else {
@@ -274,12 +286,18 @@ function sameTrack(a, b) {
   return lenOk && (a.title || '').trim().toLowerCase() === (b.title || '').trim().toLowerCase();
 }
 
+function allRated() {
+  const q = S.zq && S.zq.queue;
+  if (!q) return [];
+  return [...q.played, ...(q.current ? [q.current] : []), ...q.upcoming, ...q.items.flatMap((it) => it.tracks)];
+}
+
 function syncHistoryRating(v) {
   const z = cur();
-  if (!z || !z.track || !S.history) return;
+  if (!z || !z.track) return;
   let hit = false;
-  for (const h of S.history) if (h.rating >= 0 && sameTrack(h, z.track)) { h.rating = v; hit = true; }
-  if (hit && S.sheet === 'queue') renderQueue(false);
+  for (const h of allRated()) if (h.rating >= 0 && sameTrack(h, z.track)) { h.rating = v; hit = true; }
+  if (hit && S.sheet === 'queue') renderQueue();
 }
 
 // ------------------------------------------------------------------ Lautstärke
@@ -364,54 +382,100 @@ function openQueue() {
   $('sheet-title').textContent = 'Wiedergabeliste';
   $('sheet-detail').textContent = '';
   S.queue = null;
+  S.zq = null;
+  S.queueScrolled = false;
   refreshQueue();
-  renderQueue(false);
+  renderQueue();
 }
 
 function refreshQueue() {
-  // Verlauf bei jedem Öffnen bzw. Titelwechsel neu lesen (nur lesend)
-  S.history = null; S.historyErr = null;
-  api({ cmd: 'history', limit: HISTORY_ROWS });
-  if (S.shown) api({ cmd: 'queue', zone: S.shown });
+  // Titel der Wiedergabeliste bei jedem Öffnen bzw. Titelwechsel neu lesen (nur lesend)
+  const z = cur();
+  if (!z) return;
+  api({ cmd: 'queue_played', zone: z.id, name: z.name, limit: HISTORY_ROWS });
+  api({ cmd: 'queue', zone: z.id });
 }
 
-function renderQueue(scrollToNow) {
+function trackText(t) {
+  return t.artist ? `${t.title} – ${t.artist}` : t.title;
+}
+
+/** Sterne bzw. Streaminganbieter für einen Titel der Liste */
+function ratingCell(h) {
+  if (h.rating === -1) {
+    const d = document.createElement('span');
+    d.className = 'detail';
+    d.textContent = h.source || 'nicht in Bibliothek';
+    return d;
+  }
+  if (h.rating >= 0 && h.library_id != null) return starsEl(h.rating, S.historyBusy.has(h.library_id), (k) => rateHistory(h, k));
+  if (h.rating === -2) {
+    const d = document.createElement('span');
+    d.className = 'detail';
+    d.textContent = '–';
+    return d;
+  }
+  return null;
+}
+
+function jumpTo(h) {
+  const z = cur();
+  if (!z) return;
+  if (!h.queue_pos) { toast(`„${h.title}“ steht nicht mehr in der Wiedergabeliste.`); return; }
+  closeSheet();
+  api({ cmd: 'jump_queue', zone: z.id, pos: h.queue_pos, title: h.title, length: h.length });
+}
+
+/** Liste: gespielte Titel (älteste oben), laufender und kommende Titel des Eintrags, dann weitere Einträge
+ *  (aufgeklappt Titel für Titel, wenn der Core sie geliefert hat) – wie im Windows-Panel 1.2.0 */
+function renderQueue() {
   if (S.sheet !== 'queue') return;
   const list = $('sheet-list');
   const keep = list.scrollTop;
-  const prevHist = list.querySelectorAll('.hist').length;
+  const prevPlayed = list.querySelectorAll('.hist').length;
   list.innerHTML = '';
-  const z = cur();
-  let hist = 0;
+  const zq = S.zq;
+  const q = S.queue;
+  let nowRow = null, played = 0;
 
-  if (S.history === null) {
+  if (!zq) {
     list.appendChild(row({ text: 'Gespielte Titel werden geladen …', info: true }));
-  } else if (S.historyErr) {
+  } else if (zq.error) {
     list.appendChild(row({ text: 'Gespielte Titel nicht verfügbar', info: true }));
   } else {
-    // Roon trägt den laufenden Titel schon beim Start in den Verlauf ein – nicht doppelt zeigen
-    const skipNewest = S.history[0] && z && z.track && sameTrack(S.history[0], z.track);
-    for (let i = S.history.length - 1; i >= 0; i--) {
-      if (i === 0 && skipNewest) continue;
-      const h = S.history[i];
-      let stars = null;
-      if (h.rating === -1) {
-        stars = document.createElement('span');
-        stars.className = 'detail';
-        stars.textContent = 'nicht in Bibliothek';
-      } else if (h.rating >= 0 && h.library_id != null) {
-        stars = starsEl(h.rating, S.historyBusy.has(h.library_id), (k) => rateHistory(h, k));
-      }
-      const r = row({ text: h.artist ? `${h.title} – ${h.artist}` : h.title, dim: true, stars, onClick: () => startJump(h.title, h.length) });
+    for (let i = zq.queue.played.length - 1; i >= 0; i--) {
+      const h = zq.queue.played[i];
+      const r = row({ text: trackText(h), dim: true, stars: ratingCell(h), onClick: () => jumpTo(h) });
       r.classList.add('hist');
       list.appendChild(r);
-      hist++;
+      played++;
     }
   }
 
-  const q = S.queue;
-  let nowRow = null;
-  if (!q) {
+  const unfolded = zq && zq.queue && zq.queue.current;
+  if (unfolded) {
+    const zqq = zq.queue;
+    const inItem = [zqq.current, ...zqq.upcoming];
+    inItem.forEach((h, j) => {
+      const r = row({ text: trackText(h), now: j === 0, stars: ratingCell(h), onClick: j === 0 ? null : () => jumpTo(h) });
+      if (j === 0) nowRow = r;
+      list.appendChild(r);
+    });
+    let count = inItem.length;
+    if (q && !q.error) {
+      for (const it of q.items.slice(1)) {
+        const ex = zqq.items.find((x) => x.id === it.id);
+        if (ex) {
+          for (const t of ex.tracks) list.appendChild(row({ text: trackText(t), stars: ratingCell(t), onClick: t.queue_pos ? () => jumpTo(t) : null }));
+          count += ex.tracks.length;
+          continue;
+        }
+        count++;
+        list.appendChild(row({ text: trackText(it), detail: it.length ? fmt(it.length) : '', onClick: () => { closeSheet(); api({ cmd: 'play_from_here', zone: q.zone, id: it.id }); } }));
+      }
+    }
+    $('sheet-detail').textContent = count === 1 ? '1 Titel' : `${count} Titel`;
+  } else if (!q) {
     list.appendChild(row({ text: 'Wiedergabeliste wird geladen …', info: true }));
   } else if (q.error) {
     list.appendChild(row({ text: 'Wiedergabeliste nicht verfügbar', info: true }));
@@ -421,31 +485,24 @@ function renderQueue(scrollToNow) {
     $('sheet-detail').textContent = q.items.length === 1 ? '1 Titel' : `${q.items.length} Titel`;
     q.items.forEach((it, i) => {
       const r = row({
-        text: it.artist ? `${it.title} – ${it.artist}` : it.title,
-        detail: it.length ? fmt(it.length) : '',
-        now: i === 0,
-        onClick: i === 0 ? null : () => { api({ cmd: 'play_from_here', zone: q.zone, id: it.id }); },
+        text: trackText(it), detail: it.length ? fmt(it.length) : '', now: i === 0,
+        onClick: i === 0 ? null : () => { closeSheet(); api({ cmd: 'play_from_here', zone: q.zone, id: it.id }); },
       });
       if (i === 0) nowRow = r;
       list.appendChild(r);
     });
   }
 
-  if (scrollToNow && nowRow) {
-    // laufender Titel sichtbar, darüber die letzten zwei gespielten
-    const rows = list.children;
-    const idx = [...rows].indexOf(nowRow);
-    const target = rows[Math.max(0, idx - 2)];
+  if (nowRow && !S.queueScrolled && zq) {
+    // Start: laufender Titel sichtbar, darüber die letzten zwei gespielten
+    S.queueScrolled = true;
+    const rows = [...list.children];
+    const target = rows[Math.max(0, rows.indexOf(nowRow) - 2)];
     list.scrollTop = target ? target.offsetTop - list.offsetTop - 6 : 0;
   } else {
-    // kommen Verlaufszeilen oben dazu, Ansicht mitschieben
+    // kommen gespielte Titel oben dazu, Ansicht mitschieben
     const rh = list.firstElementChild ? list.firstElementChild.offsetHeight : 48;
-    list.scrollTop = keep + (hist - prevHist) * rh * (prevHist ? 1 : 0);
-    if (!prevHist && hist && S.queue && !S.queue.error) {
-      const idx = [...list.children].indexOf(nowRow);
-      const target = list.children[Math.max(0, idx - 2)];
-      if (target) list.scrollTop = target.offsetTop - list.offsetTop - 6;
-    }
+    list.scrollTop = keep + (prevPlayed ? (played - prevPlayed) * rh : 0);
   }
 }
 
@@ -453,12 +510,12 @@ function rateHistory(h, k) {
   if (h.library_id == null || h.rating < 0 || S.historyBusy.has(h.library_id)) return;
   const nv = h.rating === k ? 0 : k;
   S.historyBusy.add(h.library_id);
-  for (const x of S.history) if (x.library_id === h.library_id) x.rating = nv;
+  for (const x of allRated()) if (x.library_id === h.library_id) x.rating = nv;
   api({ cmd: 'set_history_rating', library_id: h.library_id, title: h.title, length: h.length, stars: nv });
   // Läuft der Titel gerade, auch die große Anzeige anpassen
   const z = cur();
   if (z && z.track && sameTrack(h, z.track) && S.ratings.get(z.key) >= 0) { S.ratings.set(z.key, nv); renderRating(); }
-  renderQueue(false);
+  renderQueue();
 }
 
 function renderZones() {
@@ -476,6 +533,7 @@ function renderZones() {
       onClick: () => { S.chosen = z.name; localStorage.setItem('zone', z.name); closeSheet(); render(); },
     }));
   }
+  list.appendChild(row({ text: `Info (Version ${S.version})`, dim: true, onClick: () => { window.open('https://github.com/GERnoVember/Roon-Panel', '_blank'); } }));
   if ('wakeLock' in navigator) {
     list.appendChild(row({
       text: 'Bildschirm anlassen', detail: S.wake ? 'an' : 'aus', dim: true,
@@ -484,72 +542,8 @@ function renderZones() {
   }
 }
 
-// ------------------------------------------------------------------ Zurückspringen zu einem gespielten Titel
-// Pausieren, dann „Zurück“, bis der Titel läuft (höchstens JUMP_MAX_STEPS), danach Zustand wiederherstellen.
-
-function isTarget(title, length) {
-  const z = cur();
-  return !!(z && z.track && sameTrack({ title, length }, z.track));
-}
-
 function control(action) {
   if (S.shown) api({ cmd: 'control', zone: S.shown, action });
-}
-
-function startJump(title, length) {
-  if (isTarget(title, length)) return;
-  const z = cur();
-  if (!z) return;
-  if (!z.can_prev) { toast('Roon kann in dieser Wiedergabeliste nicht zurück.'); return; }
-  const wasPlaying = z.state === 'playing';
-  S.jump = { zone: z.id, title, length, wasPlaying, phase: 'pausing', steps: 0, misses: 0, keyAtSend: null, sentAt: Date.now() };
-  if (wasPlaying) control('playpause');
-  clearInterval(S.jumpTimer);
-  S.jumpTimer = setInterval(jumpStep, 120);
-}
-
-function cancelJump() {
-  if (S.jump) { S.jump = null; clearInterval(S.jumpTimer); }
-}
-
-function jumpSendPrev() {
-  const z = cur();
-  S.jump.keyAtSend = z ? z.key : null;
-  S.jump.sentAt = Date.now();
-  S.jump.phase = 'stepping';
-  control('prev');
-}
-
-function jumpFinish(ok) {
-  const j = S.jump;
-  if (!j) return;
-  S.jump = null;
-  clearInterval(S.jumpTimer);
-  const z = cur();
-  if (z && z.id === j.zone && (z.state === 'playing') !== j.wasPlaying) control('playpause');
-  if (!ok) toast(`„${j.title}“ ist nicht mehr in der aktuellen Wiedergabeliste dieser Zone.`);
-}
-
-function jumpStep() {
-  const j = S.jump;
-  if (!j) return;
-  const z = cur();
-  if (!z || z.id !== j.zone) { cancelJump(); return; }
-  const elapsed = Date.now() - j.sentAt;
-  if (j.phase === 'pausing') {
-    if (z.state !== 'playing' || elapsed > 1500) jumpSendPrev();
-    return;
-  }
-  if (z.key !== j.keyAtSend) {
-    j.steps++; j.misses = 0;
-    if (isTarget(j.title, j.length)) jumpFinish(true);
-    else if (j.steps >= JUMP_MAX_STEPS || !z.can_prev) jumpFinish(false);
-    else jumpSendPrev();
-  } else if (elapsed > 2000) {
-    // kein Wechsel: der erste Druck sprang nur an den Titelanfang – noch einmal
-    j.misses++;
-    if (j.misses >= 2 || !z.can_prev) jumpFinish(false); else jumpSendPrev();
-  }
 }
 
 // ------------------------------------------------------------------ Sonstiges
@@ -575,9 +569,9 @@ async function wakeLock() {
 }
 
 function bind() {
-  $('play').addEventListener('click', () => { cancelJump(); control('playpause'); });
-  $('prev').addEventListener('click', () => { cancelJump(); control('prev'); });
-  $('next').addEventListener('click', () => { cancelJump(); control('next'); });
+  $('play').addEventListener('click', () => { control('playpause'); });
+  $('prev').addEventListener('click', () => { control('prev'); });
+  $('next').addEventListener('click', () => { control('next'); });
   $('vol').addEventListener('input', onVolInput);
   $('vol').addEventListener('change', () => { S.volDrag = Date.now(); });
   const step = (n) => {

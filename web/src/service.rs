@@ -144,6 +144,37 @@ fn firewall(exe: &str, port: u16) {
     }
 }
 
+/// Doppelklick auf die EXE: als Dienst einrichten bzw. eine vorhandene Installation ersetzen.
+/// Ohne Administratorrechte startet sich das Programm mit Rückfrage (UAC) erneut.
+pub fn install_interactive() -> i32 {
+    use windows_sys::Win32::UI::Shell::{IsUserAnAdmin, ShellExecuteW};
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    println!("Roon Panel Web {} – Einrichten bzw. Aktualisieren", env!("CARGO_PKG_VERSION"));
+    if unsafe { IsUserAnAdmin() } == 0 {
+        let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+        let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default();
+        let (verb, file, args) = (wide("runas"), wide(&exe), wide("install --pause"));
+        let r = unsafe { ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), file.as_ptr(), args.as_ptr(), std::ptr::null(), SW_SHOWNORMAL) };
+        // Rückgabewert > 32 = gestartet
+        if r as usize > 32 {
+            return 0;
+        }
+        println!("Ohne Administratorrechte geht das Einrichten nicht.");
+        pause();
+        return 1;
+    }
+    let code = install(None);
+    pause();
+    code
+}
+
+pub fn pause() {
+    println!();
+    println!("Zum Schließen Enter drücken.");
+    let mut s = String::new();
+    let _ = std::io::stdin().read_line(&mut s);
+}
+
 pub fn install(port: Option<u16>) -> i32 {
     match install_inner(port) {
         Ok(()) => 0,
@@ -177,9 +208,27 @@ fn install_inner(port: Option<u16>) -> Result<(), String> {
     let exe = dir.join("roonpanel-web.exe");
     let same = std::fs::canonicalize(&me).ok() == std::fs::canonicalize(&exe).ok();
     if !same {
-        std::fs::copy(&me, &exe).map_err(|e| format!("Kopieren nach {}: {e}", exe.display()))?;
+        // Die alte EXE kann nach dem Anhalten noch kurz gesperrt sein: einige Sekunden lang erneut versuchen
+        let mut tries = 0;
+        loop {
+            match std::fs::copy(&me, &exe) {
+                Ok(_) => break,
+                Err(e) if tries < 30 => {
+                    tries += 1;
+                    if tries == 1 {
+                        println!("Warte, bis die alte Version beendet ist …");
+                    }
+                    let _ = e;
+                    std::thread::sleep(Duration::from_millis(500));
+                }
+                Err(e) => return Err(format!("Kopieren nach {}: {e}", exe.display())),
+            }
+        }
     }
     println!("Programm: {}", exe.display());
+    if existing.is_some() {
+        println!("Vorhandene Installation ersetzt; Einstellungen und Roon-Freigabe bleiben erhalten.");
+    }
 
     // Datenordner mit Schreibrecht für LocalService
     let data = data_dir();
