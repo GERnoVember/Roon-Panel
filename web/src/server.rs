@@ -370,6 +370,8 @@ enum Cmd {
     /// Direkt zu einem Titel der Wiedergabeliste springen (prüft vorher Titel und Länge)
     JumpQueue { zone: String, pos: (usize, usize), title: String, length: Option<f64> },
     PlayFromHere { zone: String, id: u64 },
+    /// An eine Stelle im laufenden Titel springen (Sekunden ab Anfang)
+    Seek { zone: String, seconds: f64 },
 }
 
 fn stars(s: u8) -> Option<u8> {
@@ -426,6 +428,12 @@ async fn api(State(sh): State<Arc<Shared>>, axum::Json(cmd): axum::Json<Cmd>) ->
             sh.send(Req::JumpQueue { zone, pos, expect: Expect { title, length: length(l) } })
         }
         Cmd::PlayFromHere { zone, id } => sh.send(Req::PlayFromHere(zone, id)),
+        Cmd::Seek { zone, seconds } => {
+            if !seconds.is_finite() || seconds < 0.0 {
+                return StatusCode::BAD_REQUEST;
+            }
+            sh.send(Req::SeekTo(zone, seconds))
+        }
     }
     StatusCode::NO_CONTENT
 }
