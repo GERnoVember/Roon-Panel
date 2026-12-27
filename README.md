@@ -164,6 +164,13 @@ instead (portable mode).
 | `hide_when_paused` | In persistent mode: hide while paused | `false` |
 | `size_percent` | Size on top of Windows scaling | `100` |
 | `hotkey` | e.g. `Ctrl+Alt+N`, `Ctrl+Shift+F9` | `Ctrl+Alt+N` |
+| `source` | `direct` (own connection to Roon) or `service` (via the web app service) | `direct` |
+| `service_address` | Only if the service is not found automatically: `computer` or `computer:port` | – |
+
+**Connection** (tray menu → "Verbindung"): "Direkt mit Roon" uses the panel's own Roon extension.
+"Über den Web-App-Dienst" connects to the web app service instead, so Roon only needs the service's
+extension ("Now Playing Web") enabled. The panel finds the service in the local network by itself
+(UDP broadcast on port 9410); switching restarts the panel.
 
 ## Project layout
 

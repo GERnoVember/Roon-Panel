@@ -15,6 +15,7 @@
 //! alle Objekte im Core frei), nichts automatisch wiederholen, alles ins Log,
 //! und NIEMALS etwas zur Bibliothek hinzufügen (kein AddToLibrary).
 
+use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
@@ -1275,17 +1276,17 @@ pub fn parse_rating(tag_name: &str) -> Option<u8> {
     Some(h as u8)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RatingState {
     /// Titel liegt nicht in der Bibliothek – keine Bewertung möglich.
     /// Enthält den Streaminganbieter (z. B. „TIDAL“), falls Roon ihn mitliefert.
-    NotInLibrary(Option<&'static str>),
+    NotInLibrary(#[serde(deserialize_with = "de_source")] SourceName),
     /// Bewertung in halben Sternen 1..=10 (None = keine)
     Rated(Option<u8>),
 }
 
 /// Was das Panel gerade anzeigt – zum Abgleich, damit nie der falsche Titel bewertet wird
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Expect {
     pub title: String,
     pub length: Option<f64>,
@@ -1682,7 +1683,7 @@ impl Session {
 }
 
 /// EXPERIMENTELL: Titel des laufenden Eintrags (z. B. Album) – gespielte und kommende
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct ZoneQueue {
     /// vor dem laufenden Titel, neueste zuerst
     pub played: Vec<HistoryItem>,
@@ -1861,7 +1862,7 @@ const HISTORY_PAGE: u32 = 50;
 const MIN_SECONDS_PLAYED: i64 = 5;
 
 /// Ein gespielter Titel aus Roons Verlauf
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct HistoryItem {
     /// Stabile Kennung des Abspielvorgangs
     pub id: String,
@@ -1874,7 +1875,8 @@ pub struct HistoryItem {
     /// Bibliotheks-ID des Titels (None = nicht in der Bibliothek)
     pub library_id: Option<i64>,
     /// Streaminganbieter (nur bei Titeln außerhalb der Bibliothek von Bedeutung)
-    pub source: Option<&'static str>,
+    #[serde(deserialize_with = "de_source")]
+    pub source: SourceName,
     /// Bewertung; None = konnte nicht gelesen werden
     pub rating: Option<RatingState>,
     /// EXPERIMENTELL: Position in Roons Wiedergabeliste der Zone (Eintrag, Titel) – nur bei
@@ -1935,6 +1937,18 @@ fn history_identity(v: Option<&Val>) -> Option<String> {
 fn dotnet_to_unix_ms(raw: i64) -> i64 {
     let ticks = (raw as u64 & ((1u64 << 62) - 1)) as i64;
     (ticks - 621_355_968_000_000_000) / 10_000
+}
+
+/// Streaminganbieter als fester Name. Als Alias, damit serde keine Bindung an `'static` ableitet.
+pub type SourceName = Option<&'static str>;
+
+/// Anzeigenamen der Streaminganbieter (feste Liste, damit sie `&'static str` bleiben)
+const SOURCE_NAMES: [&str; 7] = ["TIDAL", "Qobuz", "KKBOX", "nugs.net", "iHeartRadio", "Hiro", "Streaming"];
+
+/// Streaminganbieter aus JSON (Web-App-Dienst) zurück auf einen der festen Namen abbilden
+fn de_source<'de, D: Deserializer<'de>>(d: D) -> Result<Option<&'static str>, D::Error> {
+    let s: Option<String> = Option::deserialize(d)?;
+    Ok(s.map(|s| SOURCE_NAMES.iter().copied().find(|n| *n == s).unwrap_or("Streaming")))
 }
 
 /// Streaminganbieter eines Titels. Roon liefert ihn im Feld „ContentSource“

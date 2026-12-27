@@ -50,6 +50,17 @@ impl Corner {
     }
 }
 
+/// Woher das Panel seine Daten bekommt
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum Source {
+    /// Eigene Verbindung zum Roon Core (eigene Freigabe in Roon)
+    #[default]
+    Direct,
+    /// Über den Web-App-Dienst (nur dessen Freigabe in Roon nötig)
+    Service,
+}
+
 #[derive(Clone, Serialize, Deserialize, Debug)]
 #[serde(default)]
 pub struct Config {
@@ -68,6 +79,11 @@ pub struct Config {
     pub size_percent: u32,
     /// Tastenkürzel, z. B. "Ctrl+Alt+N"
     pub hotkey: String,
+    /// Direkt mit Roon oder über den Web-App-Dienst
+    pub source: Source,
+    /// Adresse des Web-App-Dienstes ("rechner" oder "rechner:port"); leer = im Netz suchen
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub service_address: Option<String>,
 }
 
 impl Default for Config {
@@ -83,6 +99,8 @@ impl Default for Config {
             hide_when_paused: false,
             size_percent: 100,
             hotkey: "Ctrl+Alt+N".into(),
+            source: Source::Direct,
+            service_address: None,
         }
     }
 }
