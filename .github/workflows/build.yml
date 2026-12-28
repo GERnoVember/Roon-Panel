@@ -1,7 +1,8 @@
-# Baut die Windows-EXE, die Android-App (APK) und den Web-Dienst (RoonPanelWeb.exe) auf GitHub.
+# Baut die Windows-EXE und den Web-Dienst (RoonPanelWeb.exe) auf GitHub. Die Android-App (APK) ruht
+# und wird nur gebaut, wenn man beim Start von Hand „Android-App mitbauen“ einschaltet.
 #
 # Läuft nicht mehr bei jedem Push (schont das Actions-Kontingent); Test-EXEs werden lokal gebaut.
-# - Von Hand (auch in der GitHub-App): Actions → "Build" → "Run workflow" (Tests, EXEs, APK als Artefakte)
+# - Von Hand (auch in der GitHub-App): Actions → "Build" → "Run workflow" (Tests und EXEs als Artefakte)
 #   Mit "Release veröffentlichen" = an wird aus main ein Release v<Version aus Cargo.toml> erstellt,
 #   EXE, RoonPanelWeb.exe, ZIP und Prüfsummen hängen daran (die APK nicht, Android ruht). Gibt es das Release schon, bricht der Lauf ab.
 # - Bei einem im Browser veröffentlichten Release (z. B. Tag v1.0.0): die Dateien werden angehängt.
@@ -18,6 +19,10 @@ on:
     inputs:
       release:
         description: "Release veröffentlichen (Version aus Cargo.toml)"
+        type: boolean
+        default: false
+      android:
+        description: "Android-App (APK) mitbauen (Android ruht, nur bei Bedarf)"
         type: boolean
         default: false
   release:
@@ -103,6 +108,8 @@ jobs:
           path: dist/
 
   android-apk:
+    # Android ruht: nur auf ausdrücklichen Wunsch beim Start von Hand („Android-App mitbauen“)
+    if: github.event_name == 'workflow_dispatch' && inputs.android
     needs: version
     runs-on: ubuntu-24.04
     env:
