@@ -2,16 +2,18 @@
 
 [English](README.md) · **Deutsch**
 
-Ein kleines „Wird gespielt“-Panel für [Roon](https://roon.app) unter Windows 11, dazu ein Widget für
-den Android-Startbildschirm ([unten](#android-widget)) und eine Web-App fürs iPad ([unten](#web-app-ipad-android-browser)). Es zeigt Cover,
-Titel, Interpret, Album und Fortschritt und bietet Wiedergabesteuerung, Lautstärke, Wiedergabeliste,
-Zonenwahl und eine **Sterne-Bewertung pro Titel** (auch halbe Sterne). Das Panel sitzt an einer wählbaren
-Bildschirmposition und bleibt entweder stehen oder erscheint nur, wenn ein neuer Titel beginnt.
+Zeigt, was [Roon](https://roon.app) gerade spielt, steuert die Wiedergabe und **bewertet jeden Titel mit
+Sternen**, auch mit halben. Es gibt zwei Programme, einzeln oder zusammen nutzbar:
 
-- Eine einzelne EXE (ca. 2 MB), ohne Installation und ohne Runtime
-- Nimmt keinen Fokus, erscheint nicht in Taskleiste oder Alt+Tab
-- Scharf bei jeder Windows-Skalierung (Per-Monitor-DPI)
-- Bedienung im Panel selbst und über das Tray-Symbol, Einstellungen werden gespeichert
+| | Windows-Panel | Web-App |
+|---|---|---|
+| Datei | `RoonNowPlaying.exe` | `RoonPanelWeb.exe` |
+| Läuft auf | dem eigenen PC mit Windows 11 | dem Windows-Rechner mit dem Roon Core, als Dienst |
+| Zu sehen | als kleines Panel auf dem Desktop | im Browser, z. B. als Vollbild auf dem iPad |
+| Anleitung | [Windows-Panel](#windows-panel) | [Web-App](#web-app) |
+
+Beide zeigen Cover, Titel, Interpret, Album und Fortschritt und bieten Wiedergabesteuerung, Springen im
+Titel, Lautstärke, Wiedergabeliste, Zonenwahl und die Sterne-Bewertung.
 
 <p align="center">
   <img src="docs/panel.png" alt="Schmales Panel mit Cover, Titel, Fortschritt, Steuerung und Sterne-Bewertung" width="430">
@@ -19,17 +21,28 @@ Bildschirmposition und bleibt entweder stehen oder erscheint nur, wenn ein neuer
 </p>
 <p align="center"><sub>Links: im Ruhezustand. Rechts: Maus an den Rändern, Wiedergabeliste offen. Mit dem Renderer der App erzeugt; Titel und Cover sind ausgedacht.</sub></p>
 
-> **Status:** Getestet unter Windows 11 Pro mit Roon 2.75 (Build 1727, production), Dezember 2026.
+> **Status:** Version 1.2.0, Dezember 2026. Das Panel läuft unter Windows 11 Pro mit Roon 2.75 und 2.76.
 > Die Sterne-Bewertung nutzt Roons *inoffizielles* internes Protokoll (siehe [Sterne-Bewertung](#sterne-bewertung)).
 
 ## Download
 
-Alles hängt an jedem Release auf der
-[Releases-Seite](https://github.com/GERnoVember/Roon-Panel/releases): `RoonNowPlaying.exe` einzeln,
-als ZIP zusammen mit Lizenz und Hinweisen, und `RoonPanel.apk` für Android, `RoonPanelWeb.exe` für die Web-App. `SHA256SUMS.txt` enthält
-die Prüfsummen.
+Die aktuelle Version liegt auf der [Releases-Seite](https://github.com/GERnoVember/Roon-Panel/releases/latest):
 
-## Erste Schritte
+| Datei | Inhalt |
+|---|---|
+| `RoonNowPlaying.exe` | Windows-Panel |
+| `RoonNowPlaying-<Version>-windows-x64.zip` | Windows-Panel mit Lizenz, Hinweisen und dieser README |
+| `RoonPanelWeb.exe` | Web-App (Dienst) |
+| `SHA256SUMS.txt` | Prüfsummen |
+
+## Windows-Panel
+
+- Eine einzelne EXE (ca. 2,5 MB), ohne Installation und ohne Runtime
+- Sitzt an einer wählbaren Bildschirmposition und bleibt entweder stehen oder erscheint nur bei einem neuen Titel
+- Nimmt keinen Fokus, erscheint nicht in Taskleiste oder Alt+Tab
+- Scharf bei jeder Windows-Skalierung (Per-Monitor-DPI)
+
+### Erste Schritte
 
 1. `RoonNowPlaying.exe` starten.
    - SmartScreen-Warnung (unsignierte EXE): „Weitere Informationen“ → „Trotzdem ausführen“.
@@ -38,17 +51,18 @@ die Prüfsummen.
    (einmalig, die Kopplung wird gespeichert).
 3. Das Programm läuft im Infobereich der Taskleiste (ggf. hinter dem Pfeil ^):
    - **Rechtsklick:** Menü mit Modus, Position (6 Positionen + Mitte), Monitor, Zone, Einblenddauer,
-     Größe, Abstand zum Rand, Fortschrittsbalken, Autostart, Demo-Modus
+     Größe, Abstand zum Rand, [Verbindung](#verbindung), Fortschrittsbalken, Autostart, Demo-Modus
+     und „Info“ mit der Versionsnummer
    - **Linksklick** oder **Strg+Alt+N:** Panel sofort ein- oder ausblenden
    - **Maus über dem Symbol:** Panel wird angezeigt, solange die Maus dort bleibt
 
-## Das Panel
+### Bedienung
 
 | Bereich | Funktion |
 |---|---|
 | Klick auf die Karte | Holt Roon in den Vordergrund bzw. startet es (`%LOCALAPPDATA%\Roon\Application\Roon.exe`) |
 | Titel, Interpret, Album | Lange Zeilen enden mit „…“; mit der Maus darüber läuft der Rest durch |
-| Zeitzeile | Position und Titellänge am Fortschrittsbalken |
+| Zeitzeile | Position und Titellänge; ein Klick auf den Fortschrittsbalken springt an diese Stelle im Titel |
 | ⏮ ⏯ ⏭ | Zurück, Play/Pause, Vor (abgeblendet, wenn Roon es nicht erlaubt) |
 | Lautstärke | Regler ziehen oder klicken, Lautsprecher schaltet stumm, Mausrad über dem Panel ändert die Lautstärke. Geräte ohne festen Wert zeigen −/+. Gruppierte Zonen werden anteilig mitgeregelt. |
 | Sterne unter dem Cover | Bewertung des Titels, siehe [Sterne-Bewertung](#sterne-bewertung) |
@@ -61,10 +75,87 @@ Linie an der Kartenkante markiert die Stelle. Wiedergabeliste, Zonen- und Monito
 gleichen Stil hinter dem Panel heraus. Ein erneuter Klick auf den Button oder ein Klick daneben
 schließt sie. Solange die Maus über dem Panel ist, bleibt es sichtbar.
 
+### Einstellungen und Dateien
+
+Einstellungen, Roon-Kopplung und `log.txt` liegen in `%APPDATA%\RoonNowPlayingOverlay`
+(Tray-Menü → „Einstellungsordner öffnen“). Liegt eine `config.json` neben der EXE, wird stattdessen
+dieser Ordner benutzt (portabler Betrieb).
+
+| Schlüssel in `config.json` | Bedeutung | Standard |
+|---|---|---|
+| `mode` | `toast` (bei neuem Titel) oder `persistent` (dauerhaft) | `toast` |
+| `corner` | `top-left`, `top-center`, `top-right`, `bottom-left`, `bottom-center`, `bottom-right`, `center` | `bottom-right` |
+| `margin` | Abstand zum Bildschirmrand in px (zur schmalen Karte) | `24` |
+| `monitor` | Gerätename, z. B. `\\.\DISPLAY2`; `null` = Hauptmonitor | `null` |
+| `toast_seconds` | Einblenddauer nach einem Titelwechsel | `7` |
+| `zone` | Zonenname; `null` = automatisch die spielende Zone | `null` |
+| `show_progress` | Zeitzeile mit Fortschrittsbalken | `true` |
+| `hide_when_paused` | Im Dauerhaft-Modus bei Pause ausblenden | `false` |
+| `size_percent` | Größe zusätzlich zur Windows-Skalierung | `100` |
+| `hotkey` | z. B. `Ctrl+Alt+N`, `Ctrl+Shift+F9` | `Ctrl+Alt+N` |
+| `source` | `direct` (eigene Verbindung zu Roon) oder `service` (über den Web-App-Dienst) | `direct` |
+| `service_address` | Nur falls der Dienst nicht von selbst gefunden wird: `rechner` oder `rechner:port` | – |
+
+### Verbindung
+
+Im Tray-Menü → „Verbindung“ steht, woher das Panel seine Infos bekommt. Beim Umstellen startet es neu.
+
+- **„Direkt mit Roon“** (Standard): Das Panel verbindet sich selbst mit Roon, über seine Erweiterung
+  „Now Playing Overlay“.
+- **„Über den Web-App-Dienst“**: Das Panel geht über den Dienst der [Web-App](#web-app). In Roon braucht es
+  dann nur die eine Freigabe „Now Playing Web“. Den Dienst findet das Panel im lokalen Netz von selbst
+  (UDP-Broadcast auf Port 9410).
+
+## Web-App
+
+> **Status:** Neu in 1.2.0. Die Verbindung zu einem echten Core und das Aktualisieren über eine
+> vorhandene Installation funktionieren; noch nicht jede Funktion ist am echten Core geprüft.
+
+`RoonPanelWeb.exe` ist ein kleiner Dienst für den Windows-Rechner, auf dem der Roon Core läuft (auch
+Windows Server). Er hält die Verbindung zu Roon und liefert eine Seite aus, die sich in jedem aktuellen
+Browser im Heimnetz öffnen lässt. Auf dem iPad muss nichts installiert werden.
+
+Die Funktionen sind die des Panels, ohne Anpinnen und Monitorwahl. Quer- und Hochformat werden
+unterstützt. Tippen oder Ziehen auf dem Fortschrittsbalken springt im Titel, ein Tipp auf den
+Lautstärkewert schaltet stumm.
+
+### Einrichten
+
+1. `RoonPanelWeb.exe` auf den Rechner mit dem Core kopieren und doppelklicken. Windows fragt nach
+   Administratorrechten. Das Programm
+   - kopiert sich nach `%ProgramFiles%\RoonPanelWeb`,
+   - richtet den Dienst „Roon Panel Web“ ein (Konto LocalService, startet automatisch),
+   - gibt seinen Port in der Firewall frei, nur für das lokale Subnetz.
+2. In Roon unter **Einstellungen → Erweiterungen** bei **„Now Playing Web“** auf **Aktivieren** klicken.
+3. Auf dem iPad in Safari `http://<Name des Rechners>:9410/` öffnen und **Teilen → „Zum
+   Home-Bildschirm“** wählen. Die Seite startet dann im Vollbild wie eine App.
+
+Den Core findet der Dienst selbst; eine Adresse wird nirgends eingetragen.
+
+### Aktualisieren, entfernen, ausprobieren
+
+- **Aktualisieren:** die neue EXE doppelklicken. Sie ersetzt die alte Version; Einstellungen und die
+  Freigabe in Roon bleiben erhalten.
+- **Entfernen:** `RoonPanelWeb.exe uninstall` in einer Eingabeaufforderung als Administrator.
+- **Anderer Port:** `RoonPanelWeb.exe install --port 9500` in einer Eingabeaufforderung als Administrator.
+- **Ohne Dienst ausprobieren:** `RoonPanelWeb.exe run`, oder mit Beispieldaten und ohne Roon:
+  `RoonPanelWeb.exe run --demo`.
+
+Einstellungen (`config.json`: `port`, `bind`), Kopplung und `log.txt` liegen in `%ProgramData%\RoonPanelWeb`.
+
+### Grenzen
+
+- **Die Seite hat keine Anmeldung.** Jeder im Heimnetz kann sie öffnen. Nicht ins Internet freigeben.
+- Sie funktioniert nur, solange der Dienst läuft.
+- Die Seite kann den Bildschirm des iPads nicht anlassen, weil Browser das nur über HTTPS erlauben. Für
+  eine Daueranzeige auf dem iPad **Einstellungen → Anzeige & Helligkeit → Automatische Sperre** auf „Nie“ stellen.
+- Kein Widget auf dem Home-Bildschirm und keine Steuerung auf dem Sperrbildschirm; das können Web-Apps
+  auf dem iPad nicht.
+
 ## Sterne-Bewertung
 
 Roon kennt keine Sterne pro Titel (nur Herz und Sperren), und die offizielle
-Erweiterungs-API kann Tags weder lesen noch setzen. Das Panel nutzt deshalb **Roons internes
+Erweiterungs-API kann Tags weder lesen noch setzen. Panel und Web-App nutzen deshalb **Roons internes
 Protokoll**, das auch die Roon-App selbst verwendet (TCP-Port 9332 am Core):
 
 - Bewertungen werden als Roon-Tags **„Rating: 0.5“**, **„Rating: 1“**, **„Rating: 1.5“** … **„Rating: 5“**
@@ -97,96 +188,14 @@ Protokoll-Arbeit beruht auf
 Arthur Soares und [roon-library-controls](https://github.com/Vulkandr/roon-library-controls) von
 Vulkandr (beide MIT), siehe [Danksagung](#danksagung).
 
-## Android-Widget
-
-> **Status:** neu, wird auf GitHub gebaut; noch nicht auf einem Handy getestet.
-
-`RoonPanel.apk` (Android 12 oder neuer, 64-Bit-ARM) bringt ein 4×2-Widget für den Startbildschirm
-mit denselben Funktionen wie das Windows-Panel, außer den Windows-eigenen (Anpinnen, Monitor): Cover,
-Titel, Interpret, Album, Fortschritt, Zurück/Play/Pause/Vor, Lautstärke −/+ (Tipp auf den Wert schaltet
-stumm), Wiedergabeliste mit den letzten 20 gespielten Titeln (nachträglich bewerten; Tipp auf einen
-kommenden Titel spielt ab dort), Zonenwahl und die **Sterne-Bewertung** mit halben Sternen (linke
-Hälfte eines Sterns) – mit derselben Regel: Titel außerhalb der Bibliothek werden nie verändert oder
-hinzugefügt.
-
-1. APK installieren (einmalig „Unbekannte Apps installieren“ für Browser oder Dateimanager erlauben).
-2. „Roon Panel“ öffnen, Benachrichtigungen erlauben und die Akku-Optimierung ausschalten (empfohlen).
-3. In Roon unter **Einstellungen → Erweiterungen** bei **„Now Playing Widget (Android)“** auf
-   **Aktivieren** klicken.
-4. Widget auf den Startbildschirm legen (lange tippen → Widgets, oder über den Button in der App).
-
-Die App hält im Hintergrund die Verbindung zum Core, sichtbar als Medien-Benachrichtigung. Dadurch
-gibt es die Steuerung auch auf dem Sperrbildschirm, und die Lautstärketasten regeln die
-Roon-Lautstärke, solange Roon spielt. Das funktioniert nur im Heimnetz (der Core wird per Multicast
-gefunden) oder über ein VPN. Bei Problemen teilt „Log teilen“ in der App das Log.
-
-## Web-App (iPad, Android, Browser)
-
-> **Status:** neu; mit Beispieldaten getestet, noch nicht an einem echten Core.
-
-`RoonPanelWeb.exe` ist ein kleiner Dienst für den Windows-Rechner (auch Windows Server), auf dem der
-Roon Core läuft. Er hält die Verbindung zu Roon und liefert eine Web-App aus, die in jedem Browser im
-Heimnetz läuft und sich auf dem iPad über **Teilen → „Zum Home-Bildschirm“** (Android: **„Zum
-Startbildschirm hinzufügen“**) als Vollbild-App ablegen lässt. Funktionen wie beim Panel, außer den
-Windows-eigenen: Cover, Titel, Fortschritt, Steuerung, Lautstärke (Tipp auf den Wert schaltet stumm),
-Sterne mit halben Stufen (bei Streaming-Titeln außerhalb der Bibliothek der Anbieter), Wiedergabeliste wie im
-Panel 1.2.0 (gespielte Titel der Zone, direkter Sprung, Alben aufgeklappt) und Zonenwahl. Quer- und Hochformat; auf Wunsch bleibt der Bildschirm an.
-
-1. `RoonPanelWeb.exe` auf den Rechner mit dem Core legen und doppelklicken (Windows fragt nach
-   Administratorrechten). Alternativ in einer Eingabeaufforderung als Administrator
-   `RoonPanelWeb.exe install` ausführen (optional `--port 9410`). Das kopiert das Programm
-   nach `%ProgramFiles%\RoonPanelWeb`, richtet den Dienst „Roon Panel Web“ (Konto LocalService,
-   startet automatisch) ein und erlaubt den Port in der Firewall nur für das lokale Subnetz.
-2. In Roon unter **Einstellungen → Erweiterungen** bei **„Now Playing Web“** auf **Aktivieren** klicken.
-3. Auf dem iPad `http://<Name des Rechners>:9410/` öffnen und zum Home-Bildschirm hinzufügen.
-
-Den Core findet der Dienst selbst über Roons Netzwerksuche; eingetragen wird keine Adresse.
-Einstellungen (`config.json`: `port`, `bind`), Kopplung und `log.txt` liegen in
-`%ProgramData%\RoonPanelWeb`. Ein Update: die neue EXE einfach wieder doppelklicken. Sie ersetzt die alte Version; Einstellungen und
-die Freigabe in Roon bleiben erhalten. Entfernen:
-`RoonPanelWeb.exe uninstall`. Zum Ausprobieren ohne Dienst: `RoonPanelWeb.exe run`, ohne Roon mit
-Beispieldaten: `RoonPanelWeb.exe run --demo`.
-
-Das Windows-Panel kann den Dienst als Quelle nutzen (Einstellung `source`, siehe unten). Dann braucht es in
-Roon nur die eine Freigabe „Now Playing Web“; das Panel findet den Dienst per UDP-Suche (Port 9410) selbst.
-
-Grenzen der Web-App: kein Widget auf dem Home-Bildschirm, keine Steuerung auf dem Sperrbildschirm, und
-sie braucht den laufenden Dienst. Die Seite hat keine Anmeldung; jeder im Heimnetz kann sie öffnen.
-Nicht ins Internet freigeben.
-
-## Einstellungen und Dateien
-
-Einstellungen, Roon-Kopplung und `log.txt` liegen in `%APPDATA%\RoonNowPlayingOverlay`
-(Tray-Menü → „Einstellungsordner öffnen“). Liegt eine `config.json` neben der EXE, wird stattdessen
-dieser Ordner benutzt (portabler Betrieb).
-
-| Schlüssel in `config.json` | Bedeutung | Standard |
-|---|---|---|
-| `mode` | `toast` (bei neuem Titel) oder `persistent` (dauerhaft) | `toast` |
-| `corner` | `top-left`, `top-center`, `top-right`, `bottom-left`, `bottom-center`, `bottom-right`, `center` | `bottom-right` |
-| `margin` | Abstand zum Bildschirmrand in px (zur schmalen Karte) | `24` |
-| `monitor` | Gerätename, z. B. `\\.\DISPLAY2`; `null` = Hauptmonitor | `null` |
-| `toast_seconds` | Einblenddauer nach einem Titelwechsel | `7` |
-| `zone` | Zonenname; `null` = automatisch die spielende Zone | `null` |
-| `show_progress` | Zeitzeile mit Fortschrittsbalken | `true` |
-| `hide_when_paused` | Im Dauerhaft-Modus bei Pause ausblenden | `false` |
-| `size_percent` | Größe zusätzlich zur Windows-Skalierung | `100` |
-| `hotkey` | z. B. `Ctrl+Alt+N`, `Ctrl+Shift+F9` | `Ctrl+Alt+N` |
-| `source` | `direct` (eigene Verbindung zu Roon) oder `service` (über den Web-App-Dienst) | `direct` |
-| `service_address` | Nur falls der Dienst nicht von selbst gefunden wird: `rechner` oder `rechner:port` | – |
-
-**Verbindung** (Tray-Menü → „Verbindung“): „Direkt mit Roon“ nutzt die eigene Roon-Erweiterung des
-Panels. „Über den Web-App-Dienst“ verbindet sich stattdessen mit dem Dienst der Web-App; in Roon muss
-dann nur dessen Erweiterung („Now Playing Web“) freigegeben sein. Das Panel findet den Dienst im
-lokalen Netz von selbst (UDP-Broadcast auf Port 9410); beim Umstellen startet es neu.
-
 ## Aufbau
 
 | Pfad | Inhalt |
 |---|---|
 | `src/app.rs` | Windows-Teil: Layered Windows, Animationen, Tray-Menü, Hotkey, Maus, Listen |
-| `src/roon.rs` | Hintergrund-Thread (tokio), auch für Android: Core-Suche (SOOD), Kopplung, Zonen, Wiedergabeliste, Cover, Steuerung |
+| `src/roon.rs` | Hintergrund-Thread (tokio), auch für die Web-App: Core-Suche (SOOD), Kopplung, Zonen, Wiedergabeliste, Cover, Steuerung |
 | `src/internal.rs` | Minimaler Client für Roons internes Protokoll: Bewertung lesen/setzen über Tags |
+| `src/relay.rs` | Verbindung zwischen Panel und Web-App-Dienst, Suche im lokalen Netz |
 | `src/render.rs` | Zeichnet Karte und Listen (tiny-skia + ab_glyph), plattformunabhängig |
 | `src/config.rs`, `src/model.rs`, `src/demo.rs` | Einstellungen, Datenmodell, Demo-Modus |
 | `vendor/roon-api` | Kopie von `roon-api` 0.5.3, ergänzt um `get_queue` und `play_from_here` |
@@ -194,38 +203,24 @@ lokalen Netz von selbst (UDP-Broadcast auf Port 9410); beim Umstellen startet es
 | `docs/` | Bilder für diese README |
 | `examples/` | Render-Test (PNG), README-Bilder (`screenshots`), Tests des internen Protokolls gegen einen Fake-Core |
 | `tools/fake-core/` | Kleine Fake-Cores in Python für diese Tests |
-| `android/app` | Android-App (Kotlin, nur Android-Framework): Dienst, Widget, Listen |
-| `android/rust` | JNI-Brücke: baut `libroonpanel.so` aus demselben Rust-Kern |
 | `web/` | Web-App: Dienst (`src/`, axum, Windows-Dienst) und Seite (`static/`, eingebettet) |
 
 ## Bauen
 
 ### Auf GitHub (Release)
 
-Der Workflow `.github/workflows/build.yml` baut die EXE auf GitHub:
+Der Workflow `.github/workflows/build.yml` lässt die Tests laufen und baut beide EXE-Dateien. Er läuft
+nicht bei jedem Push, sondern nur in diesen Fällen:
 
-- Jeder Push auf `main` und jeder Pull Request lässt die Tests laufen und baut EXE und APK. Sie lassen
-  sich auf der Seite des Laufs unter *Artifacts* herunterladen.
-- Eine Version veröffentlichen: `version` in `Cargo.toml` setzen (die Versionsinfo der EXE wird
-  daraus übernommen) und pushen. Dann auf GitHub unter *Releases → Draft a new release* den Tag `v`
-  + Version anlegen (z. B. `v1.0.0`) und *Publish release* klicken. Der Workflow hängt danach
-  `RoonNowPlaying.exe`, das ZIP, `RoonPanel.apk` und `SHA256SUMS.txt` an das Release. Passen Tag und `Cargo.toml`
-  nicht zusammen, bricht er ab.
-- Alternativ ohne Browser, z. B. in der GitHub-App: *Actions → Build → Run workflow*, Branch `main`,
-  **„Release veröffentlichen“** einschalten und starten. Der Workflow baut die EXE und erstellt das
-  Release `v` + Version aus `Cargo.toml`, mit Versionshinweisen aus den Commits. Gibt es das Release
-  schon, bricht er ab; dann zuerst die Version erhöhen. Ohne den Schalter wird nur gebaut.
-
-### Android
-
-```
-rustup target add aarch64-linux-android
-cargo install cargo-ndk
-cd android/rust && cargo ndk -t arm64-v8a -P 31 -o ../app/src/main/jniLibs build --release
-cd .. && gradle assembleRelease     # Gradle 8.14, JDK 17, Android SDK 36
-```
-
-Ohne die Signatur-Secrets wird die APK mit einem Debug-Schlüssel signiert.
+- **Version im Browser veröffentlichen:** `version` in `Cargo.toml` setzen (die Versionsinfo der EXE wird
+  daraus übernommen) und pushen. Dann unter *Releases → Draft a new release* den Tag `v` + Version anlegen
+  (z. B. `v1.2.0`) und *Publish release* klicken. Der Workflow hängt die unter [Download](#download)
+  genannten Dateien an. Passen Tag und `Cargo.toml` nicht zusammen, bricht er ab.
+- **Ohne Browser veröffentlichen** (z. B. in der GitHub-App): *Actions → Build → Run workflow*, Branch
+  `main`, **„Release veröffentlichen“** einschalten. Der Workflow erstellt das Release selbst, mit
+  Versionshinweisen aus den Commits. Gibt es das Release schon, bricht er ab; dann zuerst die Version erhöhen.
+- **Nur bauen:** genauso, aber ohne den Schalter. Die EXE-Dateien liegen danach auf der Seite des Laufs
+  unter *Artifacts*.
 
 ### Unter Windows
 
@@ -261,6 +256,18 @@ RUSTC=/usr/bin/rustc-1.97 RUSTC_BOOTSTRAP=1 cargo-1.97 build --release \
 ```
 
 Ergebnis: `target/x86_64-pc-windows-gnu/release/roon-nowplaying.exe`
+
+### Web-App
+
+Der Dienst ist ein eigenes Crate in `web/`; die Seite in `web/static/` wird in die EXE eingebettet.
+
+```
+cd web
+cargo build --release --target x86_64-pc-windows-gnu
+cargo run --release -- run --demo                  # mit Beispieldaten ausprobieren: http://localhost:9410/
+```
+
+Ergebnis: `web/target/x86_64-pc-windows-gnu/release/roonpanel-web.exe`, im Release heißt sie `RoonPanelWeb.exe`.
 
 ### Tests (Linux)
 
